@@ -4,596 +4,160 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AegisSwarm — Autonomous Emergency Logistics Command</title>
-  <style>
-    :root {
-      --bg: #0b101b;
-      --panel: #121a2b;
-      --panel-2: #182338;
-      --border: #2b3c5e;
-      --text: #eef3fa;
-      --muted: #a3b6d4;
-      --accent: #38bdf8;
-      --ok: #22c55e;
-      --warn: #f59e0b;
-      --danger: #ef4444;
-      --purple: #a78bfa;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.45;
-      min-height: 100vh;
-    }
-    .sr-only {
-      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-      overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0;
-    }
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 14px 20px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-    }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .pulse {
-      width: 10px; height: 10px; border-radius: 50%;
-      background: var(--ok);
-      box-shadow: 0 0 10px var(--ok);
-    }
-    .pulse.paused { background: var(--warn); box-shadow: 0 0 10px var(--warn); }
-    h1 { font-size: 1.05rem; font-weight: 700; letter-spacing: 0.02em; }
-    .subtitle { font-size: 0.8rem; color: var(--muted); }
-    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    button, select, input {
-      background: var(--panel-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 11px;
-      font-size: 0.84rem;
-    }
-    button:focus-visible, select:focus-visible, input:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-    button { cursor: pointer; font-weight: 600; transition: 0.15s border-color, 0.15s background; }
-    button:hover { border-color: var(--accent); }
-    button.primary { background: #0369a1; border-color: #38bdf8; }
-    button.danger { background: #7f1d1d; border-color: #ef4444; }
-    button.warn { background: #78350f; border-color: #f59e0b; }
-
-    .status-banner {
-      margin: 10px 20px 0;
-      padding: 9px 14px;
-      border-radius: 8px;
-      font-size: 0.84rem;
-      border: 1px solid var(--border);
-      background: var(--panel-2);
-    }
-    .status-banner.error { border-color: var(--danger); background: rgba(127,29,29,0.55); color: #fecaca; }
-    .status-banner.info { border-color: var(--accent); background: rgba(3,105,161,0.35); color: #e0f2fe; }
-
-    .metrics {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-      gap: 10px;
-      padding: 12px 20px 0;
-    }
-    .metric-card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 12px;
-    }
-    .metric-label { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
-    .metric-val { font-size: 1.35rem; font-weight: 700; margin-top: 2px; }
-
-    .grid {
-      display: grid;
-      grid-template-columns: 1.55fr 1fr;
-      gap: 14px;
-      padding: 14px 20px 20px;
-    }
-    @media (max-width: 1080px) { .grid { grid-template-columns: 1fr; } }
-
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .card-title {
-      font-size: 0.86rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--muted);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    #mapSvg {
-      width: 100%;
-      height: auto;
-      background: radial-gradient(circle at 45% 45%, #111c33 0%, #090e19 100%);
-      border-radius: 10px;
-      border: 1px solid var(--border);
-    }
-    .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.78rem; color: var(--muted); }
-    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
-
-    .field-group { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 120px; }
-    .field-group label { font-size: 0.74rem; color: var(--muted); font-weight: 600; }
-    .form-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
-    .nl-bar { display: flex; gap: 8px; flex-wrap: wrap; }
-    .nl-bar input { flex: 1; min-width: 240px; }
-
-    .scroll-list {
-      max-height: 250px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      padding-right: 4px;
-    }
-    .item {
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
-      font-size: 0.82rem;
-    }
-    .item-head { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; margin-bottom: 3px; }
-    .badge {
-      font-size: 0.7rem;
-      padding: 2px 6px;
-      border-radius: 999px;
-      text-transform: uppercase;
-      font-weight: 700;
-      border: 1px solid transparent;
-      white-space: nowrap;
-    }
-    .b-ok { background: rgba(34,197,94,0.16); color: #86efac; border-color: rgba(34,197,94,0.45); }
-    .b-warn { background: rgba(245,158,11,0.16); color: #fde68a; border-color: rgba(245,158,11,0.45); }
-    .b-danger { background: rgba(239,68,68,0.18); color: #fecaca; border-color: rgba(239,68,68,0.5); }
-    .b-info { background: rgba(56,189,248,0.16); color: #bae6fd; border-color: rgba(56,189,248,0.45); }
-    .muted { color: var(--muted); font-size: 0.78rem; }
-    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-    @media (max-width: 720px) { .two-col { grid-template-columns: 1fr; } }
-  </style>
+  <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <header>
+  <header class="topbar">
     <div class="brand">
-      <div id="statusDot" class="pulse" aria-hidden="true"></div>
+      <div class="brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2">
+          <path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+      </div>
       <div>
         <h1>AegisSwarm Command</h1>
-        <div class="subtitle">Autonomous Emergency Response &amp; Multi-Agent Supply Chain Logistics</div>
+        <p class="subtitle">Autonomous Emergency Response &amp; Supply Logistics</p>
       </div>
     </div>
-    <div class="controls" role="toolbar" aria-label="Simulation Controls">
-      <button id="toggleMonitorBtn" type="button" onclick="toggleMonitor()">Auto-Monitor: ON</button>
-      <button type="button" onclick="stepOnce()">Step +4m</button>
-      <button type="button" class="warn" onclick="simulateFlashFlood()">Inject Flash Flood</button>
-      <button type="button" class="danger" onclick="resetWorld()">Reset Region</button>
+
+    <div class="toolbar" role="toolbar" aria-label="Quick Scenarios and Simulation Controls">
+      <button id="demoDispatchBtn" type="button" class="btn btn-primary">1. Dispatch Medical Aid</button>
+      <button id="demoFloodBtn" type="button" class="btn btn-warn">2. Trigger Flash Flood</button>
+      <button id="resetBtn" type="button" class="btn">Reset</button>
+      <span class="divider" aria-hidden="true"></span>
+      <button id="toggleMonitorBtn" type="button" class="btn btn-live" aria-pressed="true">
+        <span id="statusDot" class="live-dot" aria-hidden="true"></span>
+        <span id="monitorLabel">LIVE</span>
+      </button>
+      <button id="stepBtn" type="button" class="btn" title="Advance simulation by 4 minutes">+4m Step</button>
+      <button id="openGuideBtn" type="button" class="btn btn-guide">Survival Guide Bot</button>
     </div>
   </header>
 
   <div id="statusBanner" class="status-banner info" role="status" aria-live="polite" hidden></div>
 
-  <section class="metrics" id="metricsBar" aria-label="Live Operations Metrics"></section>
-
-  <main class="grid" aria-label="Emergency Operations Dashboard">
-    <div style="display:flex;flex-direction:column;gap:14px;">
-      <section class="card" aria-labelledby="mapTitle">
-        <div class="card-title">
-          <h2 id="mapTitle" style="font-size:0.86rem;">Regional Tactical Network &amp; Live Fleet Telemetry</h2>
-          <span class="muted" id="tickLabel">Tick 0</span>
+  <main class="workspace" aria-label="Emergency Operations Command Workspace">
+    <section class="card map-panel" aria-labelledby="mapTitle">
+      <div class="panel-head">
+        <div class="panel-title-wrap">
+          <h2 id="mapTitle">Regional Tactical Network</h2>
+          <span id="tickLabel" class="chip">Tick 0 · 0m elapsed</span>
         </div>
-        <svg id="mapSvg" viewBox="0 0 960 580" role="img"
-          aria-label="Regional emergency road network map showing weather storm cells, road statuses, regional suppliers, shelters, and active relief vehicles"></svg>
-        <div class="legend">
-          <span><i class="dot" style="background:#22c55e" aria-hidden="true"></i>Clear Road</span>
-          <span><i class="dot" style="background:#f59e0b" aria-hidden="true"></i>Degraded (4x4/Amphibious)</span>
-          <span><i class="dot" style="background:#ef4444" aria-hidden="true"></i>Blocked (Dashed)</span>
-          <span><i class="dot" style="background:#38bdf8" aria-hidden="true"></i>Active Convoy Route</span>
-          <span><i class="dot" style="background:#a78bfa" aria-hidden="true"></i>Storm / Flood Cell</span>
-        </div>
-      </section>
-
-      <section class="card" aria-labelledby="dispatchTitle">
-        <div class="card-title"><h2 id="dispatchTitle" style="font-size:0.86rem;">Natural-Language Field Distress Dispatch</h2></div>
-        <div class="nl-bar">
-          <label for="nlInput" class="sr-only">Field distress message</label>
-          <input id="nlInput" type="text" maxlength="500"
-            placeholder="e.g. Riverbend bridge flooded! Urgent 140 medical kits needed at Delta Relief Camp" />
-          <button type="button" class="primary" onclick="sendNaturalReport()">Parse &amp; Dispatch</button>
-        </div>
-
-        <div class="card-title" style="margin-top:6px;"><span>Structured Relief Order &amp; Road Disruption Controls</span></div>
-        <div class="form-row">
-          <div class="field-group">
-            <label for="targetSelect">Target Shelter</label>
-            <select id="targetSelect"></select>
-          </div>
-          <div class="field-group">
-            <label for="supplySelect">Supply Type</label>
-            <select id="supplySelect">
-              <option value="water">Water</option>
-              <option value="medical">Medical Kits</option>
-              <option value="food">Food Rations</option>
-              <option value="shelter">Shelter Tarps</option>
-              <option value="power">Generators</option>
-            </select>
-          </div>
-          <div class="field-group" style="max-width:110px;">
-            <label for="qtyInput">Quantity</label>
-            <input id="qtyInput" type="number" min="10" max="500" value="110" />
-          </div>
-          <div class="field-group">
-            <label for="prioritySelect">Priority</label>
-            <select id="prioritySelect">
-              <option value="critical">Critical</option>
-              <option value="high" selected>High</option>
-              <option value="medium">Medium</option>
-            </select>
-          </div>
-          <button type="button" class="primary" onclick="submitOrder()">Dispatch Order</button>
-        </div>
-
-        <div class="form-row">
-          <div class="field-group">
-            <label for="edgeSelect">Road Corridor</label>
-            <select id="edgeSelect"></select>
-          </div>
-          <button type="button" class="danger" onclick="toggleEdgeBlock(true)">Block Road</button>
-          <button type="button" onclick="toggleEdgeBlock(false)">Clear Road</button>
-        </div>
-      </section>
-
-      <div class="two-col">
-        <section class="card" aria-labelledby="suppliersTitle">
-          <div class="card-title"><h2 id="suppliersTitle" style="font-size:0.86rem;">Regional Suppliers</h2></div>
-          <div class="scroll-list" id="suppliersList"></div>
-        </section>
-        <section class="card" aria-labelledby="fleetTitle">
-          <div class="card-title"><h2 id="fleetTitle" style="font-size:0.86rem;">Fleet Vehicles</h2></div>
-          <div class="scroll-list" id="fleetList"></div>
-        </section>
+        <div class="mini-stats" id="miniStats" aria-label="Key Live Counters"></div>
       </div>
-    </div>
 
-    <div style="display:flex;flex-direction:column;gap:14px;">
-      <section class="card" aria-labelledby="ordersTitle">
-        <div class="card-title"><h2 id="ordersTitle" style="font-size:0.86rem;">Relief Orders</h2></div>
-        <div class="scroll-list" id="ordersList" style="max-height:270px;"></div>
-      </section>
+      <div class="map-frame">
+        <svg id="mapSvg" viewBox="0 0 960 580" role="img"
+          aria-label="Light cartographic regional map showing storm flood cells, clear, degraded, and blocked roads, warehouses, shelters, and active relief convoys"></svg>
+      </div>
 
-      <section class="card" style="flex:1;" aria-labelledby="messagesTitle">
-        <div class="card-title">
-          <h2 id="messagesTitle" style="font-size:0.86rem;">Collaborative Agent Swarm Feed</h2>
-          <span class="muted">Live Inter-Agent Bus</span>
+      <div class="legend" aria-label="Map Legend">
+        <span><i class="swatch swatch-clear" aria-hidden="true"></i>Clear Road</span>
+        <span><i class="swatch swatch-degraded" aria-hidden="true"></i>Degraded (4x4 / Amphibious)</span>
+        <span><i class="swatch swatch-blocked" aria-hidden="true"></i>Blocked [X]</span>
+        <span><i class="swatch swatch-route" aria-hidden="true"></i>Active Convoy Detour</span>
+        <span><i class="swatch swatch-storm" aria-hidden="true"></i>Storm / Flood Cell</span>
+      </div>
+
+      <div id="situationStrip" class="situation-strip" aria-live="polite">
+        <span class="sit-tag">LIVE SITUATION</span>
+        <span id="situationText">All corridors clear or monitored. Click "1. Dispatch Medical Aid" or submit an order below.</span>
+      </div>
+
+      <div class="dispatch-stack">
+        <form id="quickOrderForm" class="quick-row">
+          <span class="row-prefix">Send</span>
+          <label for="qtyInput" class="sr-only">Quantity</label>
+          <input id="qtyInput" type="number" min="10" max="500" value="80" class="input-qty" />
+          <label for="supplySelect" class="sr-only">Supply Type</label>
+          <select id="supplySelect">
+            <option value="medical">Medical Kits</option>
+            <option value="water">Water</option>
+            <option value="food">Food Rations</option>
+            <option value="shelter">Shelter Tarps</option>
+            <option value="power">Generators</option>
+          </select>
+          <span class="row-prefix">to</span>
+          <label for="targetSelect" class="sr-only">Target Shelter</label>
+          <select id="targetSelect"></select>
+          <label for="prioritySelect" class="sr-only">Priority</label>
+          <select id="prioritySelect" class="select-prio">
+            <option value="critical">Critical</option>
+            <option value="high" selected>High</option>
+            <option value="medium">Medium</option>
+          </select>
+          <button type="submit" class="btn btn-primary">Dispatch</button>
+        </form>
+
+        <form id="nlForm" class="nl-row">
+          <label for="nlInput" class="sr-only">Field distress report</label>
+          <input id="nlInput" type="text" maxlength="500"
+            placeholder="Field Report: e.g. Riverbend bridge flooded! Urgent 90 medical kits needed at Delta Relief Camp" />
+          <button type="submit" class="btn">Parse Report</button>
+        </form>
+      </div>
+    </section>
+
+    <aside class="card side-panel" aria-label="Agent Swarm, Orders, Supplies, and Survival Guide">
+      <div class="tabs" role="tablist" aria-label="Workspace Views">
+        <button id="tab-swarm" type="button" class="tab active" role="tab" aria-selected="true" aria-controls="pane-swarm" data-tab="swarm">Swarm</button>
+        <button id="tab-orders" type="button" class="tab" role="tab" aria-selected="false" aria-controls="pane-orders" data-tab="orders">Orders &amp; Fleet</button>
+        <button id="tab-supplies" type="button" class="tab" role="tab" aria-selected="false" aria-controls="pane-supplies" data-tab="supplies">Supplies &amp; Roads</button>
+        <button id="tab-guide" type="button" class="tab tab-accent" role="tab" aria-selected="false" aria-controls="pane-guide" data-tab="guide">Survival Guide</button>
+      </div>
+
+      <div id="pane-swarm" class="tab-pane active" role="tabpanel" aria-labelledby="tab-swarm">
+        <div id="agentGrid" class="agent-grid"></div>
+        <div class="sub-head">
+          <span>Inter-Agent Decision Timeline</span>
+          <span id="msgCount" class="muted">0 events</span>
         </div>
-        <div class="scroll-list" id="messagesList" style="max-height:520px;"></div>
-      </section>
-    </div>
+        <div id="messagesList" class="scroll-area"></div>
+      </div>
+
+      <div id="pane-orders" class="tab-pane" role="tabpanel" aria-labelledby="tab-orders" hidden>
+        <div class="sub-head"><span>Active &amp; Completed Relief Orders</span></div>
+        <div id="ordersList" class="scroll-area half-scroll"></div>
+        <div class="sub-head"><span>Vehicle Fleet Telemetry</span></div>
+        <div id="fleetList" class="scroll-area half-scroll"></div>
+      </div>
+
+      <div id="pane-supplies" class="tab-pane" role="tabpanel" aria-labelledby="tab-supplies" hidden>
+        <div class="sub-head"><span>Regional Warehouse Inventory</span></div>
+        <div id="suppliersList" class="scroll-area half-scroll"></div>
+        <div class="sub-head"><span>Road Corridor Controls (Click to Block / Reopen)</span></div>
+        <div id="roadsList" class="scroll-area half-scroll"></div>
+      </div>
+
+      <div id="pane-guide" class="tab-pane" role="tabpanel" aria-labelledby="tab-guide" hidden>
+        <div class="guide-header">
+          <div>
+            <strong>Emergency Survival &amp; Evacuation Guide</strong>
+            <div class="muted">Grounded in live blocked roads &amp; safe shelters</div>
+          </div>
+          <span id="guideModeBadge" class="pill pill-info">Ready</span>
+        </div>
+
+        <div class="chip-row" aria-label="Quick Survival Questions">
+          <button type="button" class="quick-chip" data-prompt="Which shelter is safest right now and what roads are blocked?">Nearest Safe Shelter?</button>
+          <button type="button" class="quick-chip" data-prompt="How do we purify flood water for drinking safely?">Flood Water Safety</button>
+          <button type="button" class="quick-chip" data-prompt="What are immediate first aid and medical triage steps during flooding?">Medical Triage Steps</button>
+        </div>
+
+        <div id="guideChat" class="chat-feed" aria-live="polite">
+          <div class="chat-msg bot"><div class="chat-meta">Survival Guide · Telemetry-Aware</div><div>Ask about safe evacuation routes, shelter status, water purification, or emergency first aid. Answers adapt live to blocked corridors.</div></div>
+        </div>
+
+        <form id="guideForm" class="guide-form">
+          <label for="guideInput" class="sr-only">Ask survival or route safety question</label>
+          <input id="guideInput" type="text" maxlength="400" placeholder="Ask survival or route safety question..." />
+          <button id="guideSubmitBtn" type="submit" class="btn btn-guide">Ask Guide</button>
+        </form>
+      </div>
+    </aside>
   </main>
 
-  <script>
-    let initializedSelects = false;
-    let bannerTimer = null;
-
-    function escapeHtml(value) {
-      return String(value ?? "").replace(/[&<>"'`]/g, (ch) => ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;",
-        "`": "&#96;",
-      }[ch]));
-    }
-
-    function showBanner(message, isError = false) {
-      const el = document.getElementById("statusBanner");
-      el.textContent = message;
-      el.className = `status-banner ${isError ? "error" : "info"}`;
-      el.hidden = false;
-      clearTimeout(bannerTimer);
-      bannerTimer = setTimeout(() => { el.hidden = true; }, 5000);
-    }
-
-    async function api(path, method = "GET", body = null) {
-      const opts = { method, headers: { "Content-Type": "application/json" } };
-      if (body !== null) opts.body = JSON.stringify(body);
-      const res = await fetch(path, opts);
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        const msg = err.detail || res.statusText || "Request failed";
-        showBanner(msg, true);
-        throw new Error(msg);
-      }
-      return res.json();
-    }
-
-    async function refresh() {
-      try {
-        const state = await api("/api/state");
-        renderState(state);
-      } catch (_) {
-        // Error surfaced in statusBanner
-      }
-    }
-
-    function badgeClass(status) {
-      if (["clear", "delivered", "idle"].includes(status)) return "b-ok";
-      if (["degraded", "partial", "pending", "en_route_to_supplier"].includes(status)) return "b-warn";
-      if (["blocked", "stranded", "critical"].includes(status)) return "b-danger";
-      return "b-info";
-    }
-
-    function populateDropdowns(state) {
-      if (initializedSelects) return;
-      const targetSel = document.getElementById("targetSelect");
-      const edgeSel = document.getElementById("edgeSelect");
-      Object.values(state.nodes)
-        .filter(n => n.kind === "shelter")
-        .forEach(n => {
-          const opt = document.createElement("option");
-          opt.value = n.id;
-          opt.textContent = `${n.name} (${n.id})`;
-          targetSel.appendChild(opt);
-        });
-      Object.values(state.edges).forEach(e => {
-        const opt = document.createElement("option");
-        opt.value = e.id;
-        opt.textContent = `${e.id}: ${e.from_node} ↔ ${e.to_node}`;
-        edgeSel.appendChild(opt);
-      });
-      initializedSelects = true;
-    }
-
-    function renderState(state) {
-      populateDropdowns(state);
-
-      const m = state.metrics;
-      document.getElementById("tickLabel").textContent = `Tick ${m.tick} (${m.tick * 4}m elapsed)`;
-      const dot = document.getElementById("statusDot");
-      const btn = document.getElementById("toggleMonitorBtn");
-      dot.className = state.auto_monitor ? "pulse" : "pulse paused";
-      btn.textContent = `Auto-Monitor: ${state.auto_monitor ? "ON" : "OFF"}`;
-      btn.setAttribute("aria-pressed", String(Boolean(state.auto_monitor)));
-
-      document.getElementById("metricsBar").innerHTML = [
-        ["Active Orders", m.active_orders],
-        ["Delivered", m.delivered_orders],
-        ["Active Fleet", m.active_vehicles],
-        ["Blocked Roads", m.blocked_roads],
-        ["Degraded Roads", m.degraded_roads],
-        ["Dynamic Reroutes", m.reroutes_performed],
-      ].map(([k, v]) => `
-        <div class="metric-card">
-          <div class="metric-label">${escapeHtml(k)}</div>
-          <div class="metric-val">${Number(v)}</div>
-        </div>`).join("");
-
-      renderMap(state);
-      renderSuppliers(state);
-      renderFleet(state);
-      renderOrders(state);
-      renderMessages(state);
-    }
-
-    function renderMap(state) {
-      const svg = document.getElementById("mapSvg");
-      const activePairs = new Set();
-      Object.values(state.vehicles).forEach(v => {
-        for (let i = 0; i < v.route.length - 1; i++) {
-          activePairs.add(`${v.route[i]}|${v.route[i+1]}`);
-          activePairs.add(`${v.route[i+1]}|${v.route[i]}`);
-        }
-      });
-
-      const zonesSvg = Object.values(state.weather_zones).map(z => `
-        <g>
-          <title>${escapeHtml(z.name)}: ${Number(z.rainfall_mmh)}mm/h rain, ${Number(z.flood_depth_m)}m flood</title>
-          <circle cx="${Number(z.center_x)}" cy="${Number(z.center_y)}" r="${Number(z.radius)}"
-            fill="rgba(167,139,250,${0.08 + Number(z.severity) * 0.16})"
-            stroke="#a78bfa" stroke-dasharray="5 4" stroke-opacity="0.6" />
-          <text x="${Number(z.center_x)}" y="${Number(z.center_y) - Number(z.radius) + 16}" text-anchor="middle"
-            fill="#d8b4fe" font-size="11" font-weight="600">
-            ${escapeHtml(z.name)} (${Number(z.rainfall_mmh)}mm/h · ${Number(z.flood_depth_m)}m)
-          </text>
-        </g>
-      `).join("");
-
-      const edgesSvg = Object.values(state.edges).map(e => {
-        const a = state.nodes[e.from_node];
-        const b = state.nodes[e.to_node];
-        const active = activePairs.has(`${e.from_node}|${e.to_node}`);
-        let color = "#22c55e";
-        if (e.status === "degraded") color = "#f59e0b";
-        if (e.status === "blocked") color = "#ef4444";
-        const strokeWidth = active ? 4.5 : 2.5;
-        const dash = e.status === "blocked" ? 'stroke-dasharray="6 5"' : (e.status === "degraded" ? 'stroke-dasharray="10 3"' : "");
-        const mx = (Number(a.x) + Number(b.x)) / 2;
-        const my = (Number(a.y) + Number(b.y)) / 2;
-        const tag = e.status === "blocked" ? " [X]" : (e.requires_all_weather ? " [4x4]" : "");
-        return `
-          <g>
-            <title>${escapeHtml(e.id)}: ${escapeHtml(e.status)}${e.reason ? " - " + escapeHtml(e.reason) : ""}</title>
-            <line x1="${Number(a.x)}" y1="${Number(a.y)}" x2="${Number(b.x)}" y2="${Number(b.y)}"
-              stroke="${active ? '#38bdf8' : color}" stroke-width="${strokeWidth + (active ? 2 : 0)}" stroke-opacity="${active ? 0.35 : 0.7}" ${dash} />
-            <line x1="${Number(a.x)}" y1="${Number(a.y)}" x2="${Number(b.x)}" y2="${Number(b.y)}"
-              stroke="${color}" stroke-width="${e.status === 'blocked' ? 2.5 : 2}" ${dash} />
-            <text x="${mx}" y="${my - 5}" text-anchor="middle" fill="#94a3b8" font-size="9">${Number(e.distance_km)}km${tag}</text>
-          </g>
-        `;
-      }).join("");
-
-      const nodesSvg = Object.values(state.nodes).map(n => {
-        const fill = n.kind === "supplier" ? "#38bdf8" : n.kind === "shelter" ? "#f43f5e" : n.kind === "hub" ? "#a78bfa" : "#94a3b8";
-        const r = n.kind === "junction" ? 6 : 10;
-        return `
-          <g>
-            <title>${escapeHtml(n.name)} (${escapeHtml(n.kind)})</title>
-            <circle cx="${Number(n.x)}" cy="${Number(n.y)}" r="${r}" fill="${fill}" stroke="#0b101b" stroke-width="2" />
-            <text x="${Number(n.x)}" y="${Number(n.y) + 22}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="600">${escapeHtml(n.name)}</text>
-            <text x="${Number(n.x)}" y="${Number(n.y) + 34}" text-anchor="middle" fill="#94a3b8" font-size="9">${escapeHtml(n.id)}</text>
-          </g>
-        `;
-      }).join("");
-
-      const vehiclesSvg = Object.values(state.vehicles).map(v => {
-        const color = v.status === "stranded" ? "#ef4444" : v.status === "idle" ? "#94a3b8" : "#38bdf8";
-        return `
-          <g transform="translate(${Number(v.x)}, ${Number(v.y)})">
-            <title>${escapeHtml(v.callsign)} (${escapeHtml(v.capability)}) - ${escapeHtml(v.status)}</title>
-            <rect x="-10" y="-10" width="20" height="20" rx="5" fill="${color}" stroke="#0b101b" stroke-width="2" />
-            <text x="0" y="-14" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700">${escapeHtml(v.callsign)}</text>
-          </g>
-        `;
-      }).join("");
-
-      svg.innerHTML = zonesSvg + edgesSvg + nodesSvg + vehiclesSvg;
-    }
-
-    function renderSuppliers(state) {
-      document.getElementById("suppliersList").innerHTML = Object.values(state.suppliers).map(s => {
-        const stockText = Object.entries(s.inventory).map(([k, v]) => {
-          const res = s.reserved[k] || 0;
-          return `${escapeHtml(k)}: <b>${Number(v) - Number(res)}</b>/${Number(v)}`;
-        }).join(" · ");
-        return `
-          <div class="item">
-            <div class="item-head"><span>${escapeHtml(s.name)}</span><span class="badge b-info">${escapeHtml(s.node_id)}</span></div>
-            <div class="muted">${stockText}</div>
-          </div>`;
-      }).join("");
-    }
-
-    function renderFleet(state) {
-      document.getElementById("fleetList").innerHTML = Object.values(state.vehicles).map(v => `
-        <div class="item">
-          <div class="item-head">
-            <span>${escapeHtml(v.callsign)} <span class="muted">(${escapeHtml(v.capability)}, cap ${Number(v.capacity_units)})</span></span>
-            <span class="badge ${badgeClass(v.status)}">${escapeHtml(String(v.status).replaceAll("_", " "))}</span>
-          </div>
-          <div class="muted">At: ${escapeHtml(v.current_node)} · Fuel: ${Number(v.fuel_pct)}% ${v.route.length ? `· Route: ${v.route.map(escapeHtml).join(" → ")}` : (v.pending_goal ? `· Holding for ${escapeHtml(v.pending_goal)}` : "")}</div>
-        </div>`).join("");
-    }
-
-    function renderOrders(state) {
-      const orders = Object.values(state.orders).reverse();
-      document.getElementById("ordersList").innerHTML = orders.length ? orders.map(o => `
-        <div class="item">
-          <div class="item-head">
-            <span>${escapeHtml(o.id)}: ${Number(o.quantity)}x ${escapeHtml(o.supply_type)} → ${escapeHtml(o.target_node)}</span>
-            <span class="badge ${badgeClass(o.status)}">${escapeHtml(o.status)}</span>
-          </div>
-          <div class="muted">Priority: ${escapeHtml(o.priority)} · Delivered: ${Number(o.fulfilled_qty)}/${Number(o.quantity)} · Legs: ${Number(o.legs.length)}</div>
-        </div>`).join("") : `<div class="muted">No relief orders yet. Dispatch one or inject a field report.</div>`;
-    }
-
-    function renderMessages(state) {
-      document.getElementById("messagesList").innerHTML = state.messages.map(m => `
-        <div class="item">
-          <div class="item-head">
-            <span>${escapeHtml(m.from_agent)} → ${escapeHtml(m.to_agent)}</span>
-            <span class="badge b-info">${escapeHtml(m.intent)}</span>
-          </div>
-          <div>${escapeHtml(m.summary)}</div>
-        </div>`).join("");
-    }
-
-    async function toggleMonitor() {
-      try {
-        await api("/api/monitor/toggle", "POST");
-        await refresh();
-      } catch (_) {}
-    }
-
-    async function stepOnce() {
-      try {
-        const res = await api("/api/step", "POST");
-        renderState(res.state);
-      } catch (_) {}
-    }
-
-    async function submitOrder() {
-      try {
-        const body = {
-          target_node: document.getElementById("targetSelect").value,
-          supply_type: document.getElementById("supplySelect").value,
-          quantity: parseInt(document.getElementById("qtyInput").value, 10) || 100,
-          priority: document.getElementById("prioritySelect").value,
-        };
-        const res = await api("/api/orders", "POST", body);
-        renderState(res.state);
-        showBanner(`Order ${res.order.id} submitted (${res.order.status}).`);
-      } catch (_) {}
-    }
-
-    async function sendNaturalReport() {
-      const input = document.getElementById("nlInput");
-      if (!input.value.trim()) return;
-      try {
-        const res = await api("/api/report", "POST", { text: input.value.trim() });
-        input.value = "";
-        renderState(res.state);
-        showBanner("Field report processed by CoordinatorAgent.");
-      } catch (_) {}
-    }
-
-    async function toggleEdgeBlock(block) {
-      try {
-        const edgeId = document.getElementById("edgeSelect").value;
-        const res = await api("/api/hazards", "POST", {
-          edge_id: edgeId,
-          force_block: block,
-          reason: block ? "Operator closed road due to infrastructure collapse" : "Road reopened",
-        });
-        renderState(res.state);
-        showBanner(`Road ${edgeId} ${block ? "blocked" : "cleared"}; fleet routes re-evaluated.`);
-      } catch (_) {}
-    }
-
-    async function simulateFlashFlood() {
-      try {
-        const res = await api("/api/hazards", "POST", {
-          zone_id: "WZ-RIVER",
-          rainfall_mmh: 115,
-          flood_depth_m: 1.45,
-          reason: "Flash flood surge at Central River",
-        });
-        renderState(res.state);
-        showBanner("Flash flood surge injected at Central River.");
-      } catch (_) {}
-    }
-
-    async function resetWorld() {
-      try {
-        const res = await api("/api/reset", "POST");
-        renderState(res.state);
-        showBanner("Regional scenario reset.");
-      } catch (_) {}
-    }
-
-    document.getElementById("nlInput").addEventListener("keydown", (e) => {
-      if (e.key === "Enter") sendNaturalReport();
-    });
-
-    refresh();
-    setInterval(refresh, 2000);
-  </script>
+  <script src="/static/app.js"></script>
 </body>
 </html>

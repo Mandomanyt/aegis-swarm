@@ -26,7 +26,8 @@ AegisSwarm solves this using an **Orchestrator–Worker Multi-Agent Architecture
 
 2. **Design Philosophy**:
    - **Deterministic Reliability First**: Arithmetic, stock conservation, and pathfinding are executed deterministically in Python (`heapq` + Pydantic v2 strict validation) rather than delegating safety-critical math to stochastic text generation.
-   - **Security & Accessibility by Design**: Enforces HTTP security headers (`CSP`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`), DOM HTML escaping (`escapeHtml`), Pydantic input bounds, keyboard navigation, ARIA live regions, and non-color road status cues.
+   - **Telemetry-Grounded Survival Guide Bot** (`app/survival_bot.py`): Answers civilian and responder evacuation/first-aid/water-safety questions grounded in live blocked roads and high-ground shelter telemetry. Uses Groq (`GROQ_API_KEY` via `.env`, never hardcoded) when configured and automatically falls back to a deterministic offline safety engine if no key is provided.
+   - **Security & Accessibility by Design**: Enforces strict HTTP security headers (`Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'` with zero `'unsafe-inline'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`), DOM HTML escaping (`escapeHtml`), Pydantic input bounds, light-mode high-contrast WCAG typography, ARIA tabs & live regions, and non-color road cues.
 
 ---
 
@@ -70,20 +71,25 @@ aegis-swarm/
 │   ├── seed.py          # Regional disaster graph (10 nodes, 15 roads, 3 suppliers, 4 vehicles)
 │   ├── routing.py       # Deterministic Dijkstra safe-route & passability engine
 │   ├── agents.py        # 5-agent SwarmCoordinator + NL distress parser
-│   ├── main.py          # FastAPI server, asyncio monitor loop, security headers, REST API
+│   ├── survival_bot.py  # Context-aware Survival Guide bot (Groq LLM + offline fallback)
+│   ├── main.py          # FastAPI server, asyncio monitor loop, strict CSP headers, REST API
 │   └── static/
-│       └── index.html   # Self-contained tactical command UI (SVG map + live swarm feed)
+│       ├── index.html   # Light-Theme App-Shell tactical UI
+│       ├── styles.css   # High-contrast light theme & responsive layout
+│       └── app.js       # XSS-safe SVG map renderer, tabs & Survival Guide chat
 ├── tests/
-│   └── test_swarm.py    # 11 unit, integration, security, and regression tests
+│   └── test_swarm.py    # 13 unit, integration, security, and regression tests
+├── .env.example         # Optional GROQ_API_KEY template (secrets stay out of git)
 ├── requirements.txt
 └── README.md
 ```
 
 ### Key API Endpoints
-* `GET /` — Tactical Command Dashboard UI
+* `GET /` — Light-Theme Tactical Command App
 * `GET /api/state` — Full synchronized world state, fleet positions, orders, and inter-agent messages
 * `POST /api/orders` — Dispatch a structured relief order
 * `POST /api/report` — Submit a free-text field distress report for NLU parsing and autonomous dispatch
+* `POST /api/survival-guide` — Query the live-telemetry Survival Guide Help Desk bot
 * `POST /api/hazards` — Inject a road block, road clearance, or storm surge (triggers immediate rerouting)
 * `POST /api/step` / `POST /api/monitor/toggle` — Step simulation manually or toggle background monitoring
 * `GET /api/route-preview` — Preview safest route & ETA by vehicle capability
@@ -92,6 +98,7 @@ aegis-swarm/
 
 ```bash
 pip install -r requirements.txt
+# Optional: copy .env.example to .env and add GROQ_API_KEY for LLM-powered Survival Guide replies
 uvicorn app.main:app --reload --port 8080
 ```
 

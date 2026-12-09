@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.agents import SwarmCoordinator
@@ -228,10 +229,18 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertEqual(home.status_code, 200)
         self.assertEqual(home.headers.get("x-content-type-options"), "nosniff")
         self.assertEqual(home.headers.get("x-frame-options"), "DENY")
-        self.assertIn("default-src 'self'", home.headers.get("content-security-policy", ""))
-        self.assertIn("escapeHtml", home.text)
+        csp = home.headers.get("content-security-policy", "")
+        self.assertIn("default-src 'self'", csp)
+        self.assertNotIn("unsafe-inline", csp)
         self.assertIn('aria-live="polite"', home.text)
         self.assertIn('role="img"', home.text)
+        self.assertIn('role="tablist"', home.text)
+
+        css_res = self.client.get("/static/styles.css")
+        js_res = self.client.get("/static/app.js")
+        self.assertEqual(css_res.status_code, 200)
+        self.assertEqual(js_res.status_code, 200)
+        self.assertIn("escapeHtml", js_res.text)
 
         # Oversized reason rejected at trust boundary
         too_long = self.client.post(
@@ -246,6 +255,29 @@ class TestApiEndpoints(unittest.TestCase):
             json={"text": "<img src=x onerror=alert(1)> urgent water needed at Delta"},
         )
         self.assertEqual(xss_res.status_code, 200)
+
+    def test_water_rising_hazard_does_not_create_false_water_order(self) -> None:
+        swarm = SwarmCoordinator()
+        actions = swarm.process_natural_report("Riverbend bridge flooded! Water rising fast")
+        self.assertEqual(len(actions["hazards"]), 1)
+        self.assertEqual(len(actions["orders"]), 0)
+
+    def test_survival_guide_offline_fallback_and_validation(self) -> None:
+        self.client.post("/api/hazards", json={"edge_id": "E-RIV-CROSS", "force_block": True})
+        with patch("app.survival_bot._get_groq_api_key", return_value=""):
+            res = self.client.post(
+                "/api/survival-guide",
+                json={"question": "How do we purify flood water and reach shelter safely?"},
+            )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["mode"], "offline-fallback")
+        self.assertIn("E-RIV-CROSS", data["blocked_roads"])
+        self.assertTrue(len(data["safe_shelters"]) >= 1)
+        self.assertIn("Boil water", data["answer"])
+
+        bad = self.client.post("/api/survival-guide", json={"question": "a"})
+        self.assertEqual(bad.status_code, 422)
 
 
 if __name__ == "__main__":
