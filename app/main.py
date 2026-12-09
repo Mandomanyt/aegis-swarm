@@ -87,6 +87,7 @@ class SwarmRuntime:
         data = self.coordinator.world.model_dump(mode="json")
         data["auto_monitor"] = self.auto_monitor
         data["version"] = self.version
+        data["serverless"] = _is_serverless()
         return data
 
     def persist(self, force: bool = True) -> None:
@@ -98,6 +99,10 @@ class SwarmRuntime:
 
 
 runtime = SwarmRuntime()
+
+
+def _is_serverless() -> bool:
+    return bool(os.getenv("VERCEL"))
 
 
 async def _monitor_loop() -> None:
@@ -112,13 +117,14 @@ async def _monitor_loop() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     runtime.changed_event = asyncio.Event()
-    task = asyncio.create_task(_monitor_loop())
+    task = None if _is_serverless() else asyncio.create_task(_monitor_loop())
     try:
         yield
     finally:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
         runtime.changed_event = None
 
 
@@ -130,7 +136,7 @@ app = FastAPI(
 
 
 def _get_client_ip(request: Request) -> str:
-    if os.getenv("AEGIS_TRUST_PROXY", "").strip() == "1":
+    if _is_serverless() or os.getenv("AEGIS_TRUST_PROXY", "").strip() == "1":
         forwarded = request.headers.get("X-Forwarded-For", "").strip()
         if forwarded:
             return forwarded.split(",")[0].strip() or "unknown"
@@ -202,7 +208,7 @@ async def stream_state(request: Request, once: bool = False) -> StreamingRespons
             if payload is not None:
                 last_sent = ver
                 yield f"data: {json.dumps(payload)}\n\n"
-                if once:
+                if once or _is_serverless():
                     break
             ev = runtime.changed_event
             if ev is not None:

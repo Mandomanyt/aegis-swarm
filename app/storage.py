@@ -1,24 +1,36 @@
 from __future__ import annotations
 
+import os
 import sqlite3
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
 from app.models import WorldState
 
-DB_PATH = Path(__file__).resolve().parent.parent / "aegis_swarm.db"
+
+def default_db_path() -> Path:
+    if os.getenv("VERCEL"):
+        return Path(tempfile.gettempdir()) / "aegis_swarm.db"
+    return Path(__file__).resolve().parent.parent / "aegis_swarm.db"
+
+
+DB_PATH = default_db_path()
 
 
 class StateStore:
     """Zero-config SQLite WAL persistence storing world snapshots plus normalized order & log tables."""
 
-    def __init__(self, db_path: Path = DB_PATH) -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.db_path = db_path if db_path is not None else default_db_path()
         self._init_db()
 
     def _init_db(self) -> None:
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            conn.execute("PRAGMA journal_mode=WAL;")
+            try:
+                conn.execute("PRAGMA journal_mode=WAL;")
+            except sqlite3.OperationalError:
+                pass
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL)"
             )

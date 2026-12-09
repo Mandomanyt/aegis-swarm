@@ -611,16 +611,32 @@ function renderRoads(state) {
   }).join("");
 }
 
+let pollTimer = null;
+
 async function refresh() {
   try {
     const state = await api("/api/state");
     renderState(state);
+    if (state.serverless && !pollTimer) {
+      pollTimer = setInterval(async () => {
+        try {
+          if (lastState && lastState.auto_monitor) {
+            const res = await api("/api/step", "POST");
+            renderState(res.state);
+          } else {
+            const s = await api("/api/state");
+            renderState(s);
+          }
+        } catch (_) {}
+      }, 2500);
+    }
   } catch (_) {}
 }
 
 function startEventStream() {
+  if (lastState && lastState.serverless) return;
   if (typeof EventSource === "undefined") {
-    setInterval(refresh, 2000);
+    if (!pollTimer) pollTimer = setInterval(refresh, 2000);
     return;
   }
   const source = new EventSource("/api/stream");
@@ -628,13 +644,30 @@ function startEventStream() {
     try {
       const state = JSON.parse(evt.data);
       renderState(state);
+      if (state.serverless) {
+        source.close();
+        if (!pollTimer) {
+          pollTimer = setInterval(async () => {
+            try {
+              if (lastState && lastState.auto_monitor) {
+                const res = await api("/api/step", "POST");
+                renderState(res.state);
+              }
+            } catch (_) {}
+          }, 2500);
+        }
+      }
     } catch (_) {}
   };
   source.onerror = () => {
+    if (lastState && lastState.serverless) {
+      source.close();
+      return;
+    }
     setConnectionStatus(false);
     // EventSource retries automatically; keep one fallback poll if closed
-    if (source.readyState === EventSource.CLOSED) {
-      setInterval(refresh, 2500);
+    if (source.readyState === EventSource.CLOSED && !pollTimer) {
+      pollTimer = setInterval(refresh, 2500);
     }
   };
 }
@@ -906,8 +939,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  refresh();
-  startEventStream();
+  refresh().then(() => startEventStream());
 });
 
 if (typeof module !== "undefined" && module.exports) {

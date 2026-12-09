@@ -543,6 +543,20 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertIn("aegis-incident-report.json", exp.headers.get("content-disposition", ""))
         self.assertIn("agent_audit_log", exp.json())
 
+    def test_vercel_serverless_mode_and_entrypoint(self) -> None:
+        from api.index import app as vercel_app
+        from app.storage import default_db_path
+
+        self.assertIs(vercel_app, app)
+        with patch.dict(os.environ, {"VERCEL": "1"}):
+            self.assertEqual(default_db_path().parent, Path(tempfile.gettempdir()))
+            state_res = self.client.get("/api/state")
+            self.assertEqual(state_res.status_code, 200)
+            self.assertTrue(state_res.json()["serverless"])
+            stream_res = self.client.get("/api/stream")
+            self.assertEqual(stream_res.status_code, 200)
+            self.assertIn("data: ", stream_res.text)
+
 
 if __name__ == "__main__":
     unittest.main()
