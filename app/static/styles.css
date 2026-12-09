@@ -34,6 +34,12 @@ body {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
+.skip-link {
+  position: absolute; left: -9999px; top: 8px;
+  background: var(--primary); color: #ffffff;
+  padding: 8px 12px; border-radius: 6px; font-weight: 700; font-size: 0.82rem; z-index: 2000;
+}
+.skip-link:focus { left: 12px; }
 
 .topbar {
   background: var(--surface);
@@ -229,7 +235,7 @@ h2 { font-size: 0.92rem; font-weight: 700; color: var(--text); }
   font-weight: 700;
   white-space: nowrap;
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.25);
-  transform: translate(-50%, -155%);
+  transform: translate(-50%, -195%);
 }
 .veh-badge.moving { background: #0284c7; }
 .veh-badge.idle { background: #475569; opacity: 0.92; }

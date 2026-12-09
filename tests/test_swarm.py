@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
 
 from app.agents import SwarmCoordinator
@@ -17,6 +21,7 @@ from app.models import (
     VehicleCapability,
 )
 from app.routing import find_safe_route
+from app.storage import StateStore
 
 
 class TestSafeRouting(unittest.TestCase):
@@ -188,6 +193,8 @@ class TestApiEndpoints(unittest.TestCase):
         self.client = TestClient(app)
 
     def tearDown(self) -> None:
+        runtime.rate_limiter.max_requests = 120
+        runtime.rate_limiter.reset()
         runtime.coordinator.load_scenario(ScenarioType.FLOOD)
         runtime.store.clear()
 
@@ -302,6 +309,65 @@ class TestApiEndpoints(unittest.TestCase):
 
         bad = self.client.post("/api/survival-guide", json={"question": "a"})
         self.assertEqual(bad.status_code, 422)
+
+    def test_survival_guide_groq_llm_path_strips_markdown(self) -> None:
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {
+            "choices": [{"message": {"content": "**Safest shelter:** Enikepadu High-Ground Triage."}}]
+        }
+        fake_client = AsyncMock()
+        fake_client.__aenter__.return_value.post = AsyncMock(return_value=fake_resp)
+
+        with patch("app.survival_bot._get_groq_api_key", return_value="test_key"), \
+             patch("app.survival_bot.httpx.AsyncClient", return_value=fake_client):
+            res = self.client.post("/api/survival-guide", json={"question": "Where is safe?"})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["mode"], "groq-llm")
+        self.assertNotIn("**", data["answer"])
+        self.assertIn("Enikepadu High-Ground Triage", data["answer"])
+
+    def test_sse_stream_returns_valid_event(self) -> None:
+        res = self.client.get("/api/stream?once=true")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("text/event-stream", res.headers.get("content-type", ""))
+        line = next(ln for ln in res.text.splitlines() if ln.startswith("data: "))
+        payload = json.loads(line[6:])
+        self.assertEqual(payload["scenario"], "flood")
+        self.assertIn("vehicles", payload)
+
+    def test_sqlite_persistence_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = StateStore(Path(tmpdir) / "test.db")
+            swarm = SwarmCoordinator()
+            swarm.load_scenario(ScenarioType.CYCLONE)
+            swarm.submit_order(ReliefOrderCreate(target_node="SHL-RIDGE", supply_type=SupplyType.POWER, quantity=20))
+            store.save(swarm.world)
+            loaded = store.load()
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertEqual(loaded.scenario, ScenarioType.CYCLONE)
+            self.assertEqual(len(loaded.orders), 1)
+
+    def test_rate_limiter_and_optional_admin_token_guard(self) -> None:
+        runtime.rate_limiter.max_requests = 2
+        runtime.rate_limiter.reset()
+        r1 = self.client.post("/api/scenario", json={"scenario": "flood"})
+        r2 = self.client.post("/api/scenario", json={"scenario": "cyclone"})
+        r3 = self.client.post("/api/scenario", json={"scenario": "earthquake"})
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r3.status_code, 429)
+        self.assertIn("retry-after", r3.headers)
+
+        runtime.rate_limiter.max_requests = 120
+        runtime.rate_limiter.reset()
+        with patch.dict(os.environ, {"AEGIS_ADMIN_TOKEN": "secret-ops-key"}):
+            denied = self.client.post("/api/reset")
+            allowed = self.client.post("/api/reset", headers={"X-Admin-Token": "secret-ops-key"})
+            self.assertEqual(denied.status_code, 403)
+            self.assertEqual(allowed.status_code, 200)
 
 
 if __name__ == "__main__":

@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import os
+import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agents import SwarmCoordinator
@@ -24,10 +28,41 @@ from app.storage import StateStore
 from app.survival_bot import ask_survival_guide
 
 STATIC_DIR = Path(__file__).parent / "static"
+RATE_LIMITED_PATHS = {
+    "/api/orders",
+    "/api/hazards",
+    "/api/report",
+    "/api/survival-guide",
+    "/api/scenario",
+    "/api/reset",
+}
+
+
+class SlidingWindowRateLimiter:
+    """In-memory per-IP sliding-window rate limiter protecting write and LLM endpoints."""
+
+    def __init__(self, max_requests: int = 120, window_seconds: float = 60.0) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, client_ip: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        bucket = self._hits[client_ip]
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= self.max_requests:
+            return False
+        bucket.append(now)
+        return True
+
+    def reset(self) -> None:
+        self._hits.clear()
 
 
 class SwarmRuntime:
-    """Async-safe runtime wrapper with continuous monitoring, SQLite persistence, and SSE versioning."""
+    """Async-safe runtime wrapper with continuous monitoring, SQLite persistence, and SSE event signaling."""
 
     def __init__(self, tick_seconds: float = 2.0) -> None:
         self.store = StateStore()
@@ -37,6 +72,8 @@ class SwarmRuntime:
         self.auto_monitor = True
         self.tick_seconds = tick_seconds
         self.version = 0
+        self.changed_event: asyncio.Event | None = None
+        self.rate_limiter = SlidingWindowRateLimiter()
 
     def snapshot(self) -> dict[str, Any]:
         data = self.coordinator.world.model_dump(mode="json")
@@ -48,6 +85,8 @@ class SwarmRuntime:
         self.version += 1
         if force or self.coordinator.world.metrics.tick % 5 == 0:
             self.store.save(self.coordinator.world)
+        if self.changed_event is not None:
+            self.changed_event.set()
 
 
 runtime = SwarmRuntime()
@@ -64,6 +103,7 @@ async def _monitor_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    runtime.changed_event = asyncio.Event()
     task = asyncio.create_task(_monitor_loop())
     try:
         yield
@@ -71,17 +111,27 @@ async def lifespan(app: FastAPI):
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        runtime.changed_event = None
 
 
 app = FastAPI(
     title="AegisSwarm — Vijayawada Emergency Response & Logistics Swarm",
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
 
 @app.middleware("http")
-async def add_security_headers(request: Request, call_next):
+async def security_and_rate_limit_middleware(request: Request, call_next):
+    if request.method == "POST" and request.url.path in RATE_LIMITED_PATHS:
+        client_ip = request.client.host if request.client else "unknown"
+        if not runtime.rate_limiter.allow(client_ip):
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Rate limit exceeded. Please wait briefly before retrying."},
+                headers={"Retry-After": str(int(runtime.rate_limiter.window_seconds))},
+            )
+
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -120,8 +170,8 @@ async def get_state() -> dict[str, Any]:
 
 
 @app.get("/api/stream")
-async def stream_state(request: Request) -> StreamingResponse:
-    """Server-Sent Events stream pushing real-time world state updates."""
+async def stream_state(request: Request, once: bool = False) -> StreamingResponse:
+    """Event-driven Server-Sent Events stream pushing world state updates."""
     async def event_generator():
         last_sent = -1
         while True:
@@ -133,7 +183,15 @@ async def stream_state(request: Request) -> StreamingResponse:
             if payload is not None:
                 last_sent = ver
                 yield f"data: {json.dumps(payload)}\n\n"
-            await asyncio.sleep(0.8)
+                if once:
+                    break
+            ev = runtime.changed_event
+            if ev is not None:
+                ev.clear()
+                with suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(ev.wait(), timeout=2.5)
+            else:
+                await asyncio.sleep(0.5)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
@@ -150,6 +208,8 @@ async def step_simulation(drift_weather: bool = True) -> dict[str, Any]:
 async def toggle_monitor(enabled: bool | None = None) -> dict[str, Any]:
     runtime.auto_monitor = (not runtime.auto_monitor) if enabled is None else enabled
     runtime.version += 1
+    if runtime.changed_event is not None:
+        runtime.changed_event.set()
     return {"auto_monitor": runtime.auto_monitor}
 
 
@@ -186,7 +246,7 @@ async def select_scenario(payload: ScenarioSelect) -> dict[str, Any]:
 @app.post("/api/report")
 async def submit_natural_report(payload: NaturalReportInput) -> dict[str, Any]:
     async with runtime.lock:
-        actions = runtime.coordinator.process_natural_report(payload.text)
+        actions = await runtime.coordinator.process_natural_report_async(payload.text)
         runtime.persist(force=True)
         return {"actions": actions, "state": runtime.snapshot()}
 
@@ -218,7 +278,12 @@ async def preview_route(
 
 
 @app.post("/api/reset")
-async def reset_world() -> dict[str, Any]:
+async def reset_world(request: Request) -> dict[str, Any]:
+    admin_token = os.getenv("AEGIS_ADMIN_TOKEN", "").strip()
+    if admin_token:
+        provided = request.headers.get("X-Admin-Token", "")
+        if not hmac.compare_digest(provided, admin_token):
+            raise HTTPException(status_code=403, detail="Invalid or missing X-Admin-Token")
     async with runtime.lock:
         runtime.coordinator.reset()
         runtime.persist(force=True)

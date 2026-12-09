@@ -70,17 +70,18 @@ aegis-swarm/
 │   ├── models.py        # Strict Pydantic v2 schemas & trust-boundary validators
 │   ├── seed.py          # Vijayawada & Krishna River GPS graph + 3 disaster scenarios
 │   ├── routing.py       # Deterministic Dijkstra safe-route, ETA & route explainability
-│   ├── agents.py        # 5-agent SwarmCoordinator + NL distress parser
+│   ├── agents.py        # Clean re-export of modular 5-agent swarm
+│   ├── swarm/           # Dedicated Weather, Supplier, Routing, Fleet & Coordinator agents
 │   ├── storage.py       # Zero-config SQLite snapshot persistence
 │   ├── survival_bot.py  # Context-aware Survival Guide bot (Groq LLM + offline fallback)
-│   ├── main.py          # FastAPI server, SSE /api/stream, strict CSP headers, REST API
+│   ├── main.py          # FastAPI server, SSE /api/stream, rate limiter, strict CSP, REST API
 │   └── static/
 │       ├── vendor/      # Locally bundled Leaflet 1.9.4 JS & CSS (zero external script CDNs)
 │       ├── index.html   # Light-Theme App-Shell tactical UI
 │       ├── styles.css   # High-contrast light theme & responsive layout
 │       └── app.js       # Interactive Leaflet Vijayawada map, popups, SSE & Help Bot
 ├── tests/
-│   └── test_swarm.py    # 13 unit, integration, security, and regression tests
+│   └── test_swarm.py    # 17 unit, integration, security, SSE, SQLite, and rate-limit tests
 ├── .env.example         # Optional GROQ_API_KEY template (secrets stay out of git)
 ├── requirements.txt
 └── README.md

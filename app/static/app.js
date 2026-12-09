@@ -10,6 +10,10 @@ let layers = {
   nodes: null,
   vehicles: null,
 };
+const zoneCircles = new Map();
+const edgeObjects = new Map();
+const nodeObjects = new Map();
+const vehicleObjects = new Map();
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"'`]/g, (ch) => ({
@@ -221,27 +225,40 @@ function edgeCoordinates(state, edge, reverse = false) {
 
 function renderLeafletMap(state) {
   if (!map) return;
-  layers.zones.clearLayers();
-  layers.edges.clearLayers();
-  layers.convoys.clearLayers();
-  layers.nodes.clearLayers();
-  layers.vehicles.clearLayers();
 
-  // 1. Storm / Flood Radar Zones
+  // 1. Storm / Flood Radar Zones (updated in place)
+  const seenZones = new Set();
   Object.values(state.weather_zones).forEach((z) => {
-    const circle = L.circle([Number(z.center_lat), Number(z.center_lng)], {
-      radius: Number(z.radius_km) * 1000,
-      color: "#7c3aed",
-      weight: 1.5,
-      dashArray: "6 4",
-      fillColor: "#8b5cf6",
-      fillOpacity: 0.12 + Number(z.severity) * 0.16,
-    });
-    circle.bindTooltip(`${escapeHtml(z.name)}: ${Number(z.rainfall_mmh)}mm/h rain, ${Number(z.flood_depth_m)}m flood`);
-    circle.addTo(layers.zones);
+    seenZones.add(z.id);
+    const fillOp = 0.12 + Number(z.severity) * 0.16;
+    const tip = `${escapeHtml(z.name)}: ${Number(z.rainfall_mmh)}mm/h rain, ${Number(z.flood_depth_m)}m flood`;
+    let circle = zoneCircles.get(z.id);
+    if (!circle) {
+      circle = L.circle([Number(z.center_lat), Number(z.center_lng)], {
+        radius: Number(z.radius_km) * 1000,
+        color: "#7c3aed",
+        weight: 1.5,
+        dashArray: "6 4",
+        fillColor: "#8b5cf6",
+        fillOpacity: fillOp,
+      }).addTo(layers.zones);
+      circle.bindTooltip(tip);
+      zoneCircles.set(z.id, circle);
+    } else {
+      circle.setLatLng([Number(z.center_lat), Number(z.center_lng)]);
+      circle.setRadius(Number(z.radius_km) * 1000);
+      circle.setStyle({ fillOpacity: fillOp });
+      circle.setTooltipContent(tip);
+    }
   });
+  for (const [zid, circle] of zoneCircles.entries()) {
+    if (!seenZones.has(zid)) {
+      layers.zones.removeLayer(circle);
+      zoneCircles.delete(zid);
+    }
+  }
 
-  // 2. Road Corridors with Casings & Clickable Popups
+  // 2. Road Corridors with Casings & Preserved Popups
   const activePairs = new Set();
   const directedSegments = [];
   Object.values(state.vehicles).forEach((v) => {
@@ -261,19 +278,8 @@ function renderLeafletMap(state) {
     if (e.status === "degraded") color = "#f59e0b";
     if (e.status === "blocked") color = "#ef4444";
 
-    L.polyline(latlngs, {
-      color: "#ffffff",
-      weight: active ? 8 : 6,
-      opacity: 0.9,
-    }).addTo(layers.edges);
-
-    const roadLine = L.polyline(latlngs, {
-      color: active ? "#0284c7" : color,
-      weight: active ? 4.5 : 3.2,
-      dashArray: e.status === "blocked" ? "7 6" : (e.status === "degraded" ? "10 4" : null),
-    }).addTo(layers.edges);
-
     const isBlocked = e.status === "blocked";
+    const sig = `${e.status}|${active}|${e.reason}`;
     const popupHtml = `
       <div class="popup-title">${escapeHtml(a.name)} ↔ ${escapeHtml(b.name)}</div>
       <div class="popup-meta">${Number(e.distance_km)} km · Status: <strong>${escapeHtml(e.status.toUpperCase())}</strong>${e.reason ? `<br>${escapeHtml(e.reason)}` : ""}</div>
@@ -283,24 +289,52 @@ function renderLeafletMap(state) {
         </button>
       </div>
     `;
-    roadLine.bindPopup(popupHtml);
 
-    if (isBlocked) {
-      const mid = latlngs[Math.floor(latlngs.length / 2)];
-      const badge = L.marker(mid, {
-        icon: L.divIcon({
-          className: "",
-          html: `<div class="closure-badge" title="Closed: ${escapeHtml(a.name)} ↔ ${escapeHtml(b.name)}">✕</div>`,
-          iconSize: [22, 22],
-          iconAnchor: [11, 11],
-        }),
+    let obj = edgeObjects.get(e.id);
+    if (!obj) {
+      const casing = L.polyline(latlngs, { color: "#ffffff", weight: active ? 8 : 6, opacity: 0.9 }).addTo(layers.edges);
+      const roadLine = L.polyline(latlngs, {
+        color: active ? "#0284c7" : color,
+        weight: active ? 4.5 : 3.2,
+        dashArray: isBlocked ? "7 6" : (e.status === "degraded" ? "10 4" : null),
+      }).addTo(layers.edges);
+      roadLine.bindPopup(popupHtml);
+      obj = { casing, roadLine, closure: null, lastSig: "" };
+      edgeObjects.set(e.id, obj);
+    }
+
+    if (obj.lastSig !== sig) {
+      obj.lastSig = sig;
+      obj.casing.setStyle({ weight: active ? 8 : 6 });
+      obj.roadLine.setStyle({
+        color: active ? "#0284c7" : color,
+        weight: active ? 4.5 : 3.2,
+        dashArray: isBlocked ? "7 6" : (e.status === "degraded" ? "10 4" : null),
       });
-      badge.bindPopup(popupHtml);
-      badge.addTo(layers.edges);
+      obj.roadLine.setPopupContent(popupHtml);
+
+      if (isBlocked && !obj.closure) {
+        const mid = latlngs[Math.floor(latlngs.length / 2)];
+        obj.closure = L.marker(mid, {
+          icon: L.divIcon({
+            className: "",
+            html: `<div class="closure-badge" title="Closed: ${escapeHtml(a.name)} ↔ ${escapeHtml(b.name)}">✕</div>`,
+            iconSize: [22, 22],
+            iconAnchor: [11, 11],
+          }),
+        }).addTo(layers.edges);
+        obj.closure.bindPopup(popupHtml);
+      } else if (isBlocked && obj.closure) {
+        obj.closure.setPopupContent(popupHtml);
+      } else if (!isBlocked && obj.closure) {
+        layers.edges.removeLayer(obj.closure);
+        obj.closure = null;
+      }
     }
   });
 
   // 3. Active Animated Convoy Paths
+  layers.convoys.clearLayers();
   directedSegments.forEach(([u, v]) => {
     const edge = Object.values(state.edges).find(
       (ed) => (ed.from_node === u && ed.to_node === v) || (ed.from_node === v && ed.to_node === u)
@@ -314,67 +348,104 @@ function renderLeafletMap(state) {
     }).addTo(layers.convoys);
   });
 
-  // 4. GeoNodes (Shelters, Depots, Hub, Junctions)
+  // 4. GeoNodes (Created once, popups updated in place so open popups stay open!)
   Object.values(state.nodes).forEach((n) => {
-    let iconInner = "";
-    if (n.kind === "shelter") iconInner = `<div class="geo-dot shelter">+</div>`;
-    else if (n.kind === "supplier") iconInner = `<div class="geo-dot supplier">≡</div>`;
-    else if (n.kind === "hub") iconInner = `<div class="geo-dot hub"><span>★</span></div>`;
-    else iconInner = `<div class="geo-dot junction"></div>`;
-
-    const labelClass = n.kind === "junction" ? "geo-label junction-lbl" : "geo-label";
-    const marker = L.marker([Number(n.lat), Number(n.lng)], {
-      icon: L.divIcon({
-        className: "",
-        html: `<div class="geo-marker">${iconInner}<div class="${labelClass}">${escapeHtml(n.name)}</div></div>`,
-        iconSize: [0, 0],
-      }),
-    }).addTo(layers.nodes);
-
+    let popupHtml = "";
+    let sig = n.kind;
     if (n.kind === "shelter") {
-      marker.bindPopup(`
+      popupHtml = `
         <div class="popup-title">${escapeHtml(n.name)}</div>
         <div class="popup-meta">Elevation ${Number(n.elevation_m)}m · ${n.flood_prone ? "Flood-prone lowland" : "Safe high ground"}</div>
         <div class="popup-actions">
           <button type="button" class="btn btn-xs btn-primary" data-insp-dispatch="${escapeHtml(n.id)}" data-supply="medical">Send 80 Medical</button>
           <button type="button" class="btn btn-xs" data-insp-dispatch="${escapeHtml(n.id)}" data-supply="water">Send 80 Water</button>
         </div>
-      `);
+      `;
     } else if (n.kind === "supplier" && state.suppliers[n.id]) {
       const sup = state.suppliers[n.id];
       const stockSummary = Object.entries(sup.inventory)
         .map(([k, v]) => `${escapeHtml(k)}: <strong>${Number(v) - Number(sup.reserved[k] || 0)}</strong>`)
         .join(" · ");
-      marker.bindPopup(`
+      sig = stockSummary;
+      popupHtml = `
         <div class="popup-title">${escapeHtml(n.name)}</div>
         <div class="popup-meta">Available Stock:<br>${stockSummary}</div>
-      `);
+      `;
     } else {
-      marker.bindPopup(`<div class="popup-title">${escapeHtml(n.name)}</div><div class="popup-meta">${escapeHtml(n.kind.toUpperCase())} · Elev ${Number(n.elevation_m)}m</div>`);
+      popupHtml = `<div class="popup-title">${escapeHtml(n.name)}</div><div class="popup-meta">${escapeHtml(n.kind.toUpperCase())} · Elev ${Number(n.elevation_m)}m</div>`;
+    }
+
+    let obj = nodeObjects.get(n.id);
+    if (!obj) {
+      let iconInner = "";
+      if (n.kind === "shelter") iconInner = `<div class="geo-dot shelter">+</div>`;
+      else if (n.kind === "supplier") iconInner = `<div class="geo-dot supplier">≡</div>`;
+      else if (n.kind === "hub") iconInner = `<div class="geo-dot hub"><span>★</span></div>`;
+      else iconInner = `<div class="geo-dot junction"></div>`;
+
+      const labelClass = n.kind === "junction" ? "geo-label junction-lbl" : "geo-label";
+      const marker = L.marker([Number(n.lat), Number(n.lng)], {
+        keyboard: true,
+        title: n.name,
+        alt: `${n.name} (${n.kind})`,
+        icon: L.divIcon({
+          className: "",
+          html: `<div class="geo-marker">${iconInner}<div class="${labelClass}">${escapeHtml(n.name)}</div></div>`,
+          iconSize: [0, 0],
+        }),
+      }).addTo(layers.nodes);
+      marker.bindPopup(popupHtml);
+      obj = { marker, lastSig: sig };
+      nodeObjects.set(n.id, obj);
+    } else if (obj.lastSig !== sig) {
+      obj.lastSig = sig;
+      obj.marker.setPopupContent(popupHtml);
     }
   });
 
-  // 5. Moving / Idle Fleet Badges with ETA & Cargo
+  // 5. Moving / Idle Fleet Badges (Updated in place without rebuilding markers)
   Object.values(state.vehicles).forEach((v) => {
     const cls = v.status === "stranded" ? "stranded" : (v.status === "idle" ? "idle" : "moving");
     const etaSuffix = (v.status === "en_route_to_target" || v.status === "en_route_to_supplier")
       ? ` · ${Number(v.eta_minutes)}m`
       : "";
     const cargoList = Object.entries(v.cargo || {}).map(([k, qty]) => `${Number(qty)} ${escapeHtml(k)}`).join(", ");
-
-    const vehMarker = L.marker([Number(v.lat), Number(v.lng)], {
-      zIndexOffset: 500,
-      icon: L.divIcon({
-        className: "",
-        html: `<div class="veh-badge ${cls}">🚚 ${escapeHtml(v.callsign)}${escapeHtml(etaSuffix)}</div>`,
-        iconSize: [0, 0],
-      }),
-    }).addTo(layers.vehicles);
-
-    vehMarker.bindPopup(`
+    const iconSig = `${cls}|${etaSuffix}`;
+    const popupSig = `${v.status}|${v.fuel_pct}|${cargoList}|${v.route_reason}`;
+    const popupHtml = `
       <div class="popup-title">${escapeHtml(v.callsign)} (${escapeHtml(humanCapability(v.capability))})</div>
       <div class="popup-meta">Status: ${escapeHtml(humanVehicleStatus(v.status))} · Fuel: ${Number(v.fuel_pct)}%${cargoList ? `<br>Cargo: ${cargoList}` : ""}${v.route_reason ? `<br>${escapeHtml(v.route_reason)}` : ""}</div>
-    `);
+    `;
+
+    let obj = vehicleObjects.get(v.id);
+    if (!obj) {
+      const marker = L.marker([Number(v.lat), Number(v.lng)], {
+        zIndexOffset: 500,
+        keyboard: true,
+        title: v.callsign,
+        icon: L.divIcon({
+          className: "",
+          html: `<div class="veh-badge ${cls}">🚚 ${escapeHtml(v.callsign)}${escapeHtml(etaSuffix)}</div>`,
+          iconSize: [0, 0],
+        }),
+      }).addTo(layers.vehicles);
+      marker.bindPopup(popupHtml);
+      vehicleObjects.set(v.id, { marker, iconSig, popupSig });
+    } else {
+      obj.marker.setLatLng([Number(v.lat), Number(v.lng)]);
+      if (obj.iconSig !== iconSig) {
+        obj.iconSig = iconSig;
+        obj.marker.setIcon(L.divIcon({
+          className: "",
+          html: `<div class="veh-badge ${cls}">🚚 ${escapeHtml(v.callsign)}${escapeHtml(etaSuffix)}</div>`,
+          iconSize: [0, 0],
+        }));
+      }
+      if (obj.popupSig !== popupSig) {
+        obj.popupSig = popupSig;
+        obj.marker.setPopupContent(popupHtml);
+      }
+    }
   });
 }
 
