@@ -369,6 +369,33 @@ class TestApiEndpoints(unittest.TestCase):
             self.assertEqual(denied.status_code, 403)
             self.assertEqual(allowed.status_code, 200)
 
+    def test_report_async_groq_json_extraction_branch(self) -> None:
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {
+            "choices": [{
+                "message": {
+                    "content": '{"blocked_edge_id": "E-HIGH-CROSS", "target_shelter_id": "SHL-RIDGE", "supply_type": "power", "quantity": 25, "priority": "critical"}'
+                }
+            }]
+        }
+        fake_client = AsyncMock()
+        fake_client.__aenter__.return_value.post = AsyncMock(return_value=fake_resp)
+
+        with patch("app.swarm.coordinator._get_groq_api_key", return_value="test_key"), \
+             patch("app.swarm.coordinator.httpx.AsyncClient", return_value=fake_client):
+            res = self.client.post(
+                "/api/report",
+                json={"text": "Severe gale damaged overpass link; dispatch backup electricity"},
+            )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["actions"]["hazards"][0]["edge_id"], "E-HIGH-CROSS")
+        self.assertEqual(len(data["actions"]["orders"]), 1)
+        order_id = data["actions"]["orders"][0]
+        self.assertEqual(data["state"]["orders"][order_id]["supply_type"], "power")
+        self.assertEqual(data["state"]["orders"][order_id]["quantity"], 25)
+
 
 if __name__ == "__main__":
     unittest.main()

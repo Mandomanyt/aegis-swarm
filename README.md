@@ -81,7 +81,7 @@ aegis-swarm/
 │       ├── styles.css   # High-contrast light theme & responsive layout
 │       └── app.js       # Interactive Leaflet Vijayawada map, popups, SSE & Help Bot
 ├── tests/
-│   └── test_swarm.py    # 17 unit, integration, security, SSE, SQLite, and rate-limit tests
+│   └── test_swarm.py    # 18 unit, integration, security, SSE, SQLite, Groq NLU & rate-limit tests
 ├── .env.example         # Optional GROQ_API_KEY template (secrets stay out of git)
 ├── requirements.txt
 └── README.md

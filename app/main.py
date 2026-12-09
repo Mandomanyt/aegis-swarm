@@ -55,6 +55,11 @@ class SlidingWindowRateLimiter:
         if len(bucket) >= self.max_requests:
             return False
         bucket.append(now)
+        # Periodically prune stale inactive IP buckets to keep memory bounded
+        if len(self._hits) > 256:
+            stale = [ip for ip, b in self._hits.items() if not b or b[-1] < cutoff]
+            for ip in stale:
+                del self._hits[ip]
         return True
 
     def reset(self) -> None:
