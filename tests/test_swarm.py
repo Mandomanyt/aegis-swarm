@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -426,9 +428,11 @@ class TestApiEndpoints(unittest.TestCase):
         )
         fake_client = MagicMock()
         fake_client.interactions.create.return_value = fake_interaction
+        fake_genai = types.SimpleNamespace(Client=MagicMock(return_value=fake_client))
+        fake_google = types.SimpleNamespace(genai=fake_genai)
 
         with patch("app.survival_bot._get_gemini_api_key", return_value="gem-test-key"), \
-             patch("google.genai.Client", return_value=fake_client):
+             patch.dict(sys.modules, {"google": fake_google, "google.genai": fake_genai}):
             res = self.client.post(
                 "/api/report",
                 json={"text": "Span damaged along highway corridor; clinic requesting trauma bandages"},
@@ -472,7 +476,9 @@ class TestApiEndpoints(unittest.TestCase):
             store.clear()
             self.assertEqual(store.count_orders(), 0)
 
-        with patch.dict(os.environ, {"AEGIS_TRUST_PROXY": "1"}):
+        with patch.dict(os.environ, {"AEGIS_TRUST_PROXY": "1"}), \
+             patch("app.survival_bot._get_gemini_api_key", return_value=""), \
+             patch("app.survival_bot._get_groq_api_key", return_value=""):
             runtime.rate_limiter._hits.clear()
             res = self.client.post(
                 "/api/sitrep",
