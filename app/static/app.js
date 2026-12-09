@@ -693,8 +693,16 @@ async function askSurvivalGuide(questionText) {
   btn.disabled = true;
   try {
     const res = await api("/api/survival-guide", "POST", { question: q });
-    const modeLabel = res.mode === "groq-llm" ? "Groq AI · Live Telemetry" : "Offline Safety Engine";
-    document.getElementById("guideModeBadge").textContent = res.mode === "groq-llm" ? "Groq AI" : "Offline Engine";
+    let modeLabel = "Offline Safety Engine";
+    let badgeText = "Offline Engine";
+    if (res.mode === "gemini-3.8-flash") {
+      modeLabel = "Gemini AI · Live Telemetry";
+      badgeText = "Gemini AI";
+    } else if (res.mode === "groq-llm") {
+      modeLabel = "Groq AI · Live Telemetry";
+      badgeText = "Groq AI";
+    }
+    document.getElementById("guideModeBadge").textContent = badgeText;
     appendChat("bot", `Survival Guide (${modeLabel})`, res.answer);
   } catch (err) {
     if (err && err.isHttp) {

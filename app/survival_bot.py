@@ -198,6 +198,24 @@ async def extract_distress_with_ai(world: WorldState, text: str) -> DistressExtr
     return None
 
 
+async def _call_gemini_text(prompt: str) -> str | None:
+    gemini_key = _get_gemini_api_key()
+    if not gemini_key:
+        return None
+    try:
+        from google import genai  # type: ignore
+
+        def _invoke() -> str | None:
+            client = genai.Client(api_key=gemini_key)
+            interaction = client.interactions.create(model=GEMINI_MODEL, input=prompt)
+            return interaction.output_text
+
+        text = await asyncio.to_thread(_invoke)
+        return text.replace("**", "").strip() if text else None
+    except Exception:
+        return None
+
+
 async def ask_survival_guide(world: WorldState, question: str) -> SurvivalGuideResponse:
     """Answer citizen/responder survival questions grounded in live regional telemetry."""
     snapshot, blocked_ids, safe_shelters = _build_region_snapshot(world)
@@ -208,6 +226,15 @@ async def ask_survival_guide(world: WorldState, question: str) -> SurvivalGuideR
         "Keep answers under 85 words in clean plain text (no markdown **bold** asterisks), concise bullets or 3 short sentences.\n\n"
         f"LIVE REGION TELEMETRY:\n{snapshot}"
     )
+    gemini_reply = await _call_gemini_text(f"{system_prompt}\n\nQuestion: {question}")
+    if gemini_reply:
+        return SurvivalGuideResponse(
+            answer=gemini_reply,
+            mode="gemini-3.8-flash",
+            blocked_roads=blocked_ids,
+            safe_shelters=safe_shelters,
+        )
+
     llm_reply = await _call_groq_text(system_prompt, question, max_tokens=600)
     if llm_reply:
         return SurvivalGuideResponse(
@@ -229,24 +256,11 @@ async def ask_survival_guide(world: WorldState, question: str) -> SurvivalGuideR
 async def generate_sitrep(world: WorldState) -> dict[str, Any]:
     """Generate a concise operational situation report (Gemini/Groq when configured, deterministic offline fallback)."""
     snapshot, blocked_ids, safe_shelters = _build_region_snapshot(world)
-    gemini_key = _get_gemini_api_key()
-    if gemini_key:
-        try:
-            from google import genai  # type: ignore
-
-            def _call_gemini_sitrep() -> str | None:
-                client = genai.Client(api_key=gemini_key)
-                interaction = client.interactions.create(
-                    model=GEMINI_MODEL,
-                    input=f"Write a 2-sentence emergency logistics SITREP in plain text for:\n{snapshot}",
-                )
-                return interaction.output_text
-
-            out_text = await asyncio.to_thread(_call_gemini_sitrep)
-            if out_text:
-                return {"briefing": out_text.strip(), "mode": "gemini-3.8-flash", "blocked": len(blocked_ids)}
-        except Exception:
-            pass
+    gemini_sitrep = await _call_gemini_text(
+        f"Write a 2-sentence emergency logistics SITREP in plain text for:\n{snapshot}"
+    )
+    if gemini_sitrep:
+        return {"briefing": gemini_sitrep, "mode": "gemini-3.8-flash", "blocked": len(blocked_ids)}
 
     groq_sitrep = await _call_groq_text(
         "Write a crisp 2-sentence emergency logistics situation report in plain text using human place names only.",

@@ -83,7 +83,7 @@ aegis-swarm/
 │       ├── styles.css   # High-contrast dashboard theme, focus-visible rings & responsive layout
 │       └── app.js       # Interactive Leaflet Vijayawada map, offline Survival Guide backup, SSE & Help Bot
 ├── tests/
-│   ├── test_swarm.py    # 25 Python unit, API, live-weather, Tanglish NLU, export, security, SSE & SQLite tests
+│   ├── test_swarm.py    # 26 Python unit, API, live-weather, Gemini/Groq, Tanglish NLU, export, security & SSE tests
 │   └── test_ui.mjs      # Node.js native test suite executing app.js DOM rendering & XSS escaping
 ├── .env.example         # Optional env vars template (GEMINI_API_KEY, GROQ_API_KEY, AEGIS_API_KEY)
 ├── requirements.txt
@@ -106,13 +106,24 @@ aegis-swarm/
 * `POST /api/step` / `POST /api/monitor/toggle` — Step simulation manually or toggle background monitoring
 * `GET /api/route-preview` — Preview safest route & ETA by vehicle capability
 
-### Quick Start & Verification
+### Quick Start & Cloud Run Deployment
 
 ```bash
 pip install -r requirements.txt
-# Optional: copy .env.example to .env and add GROQ_API_KEY / GEMINI_API_KEY for LLM replies
+# Optional: copy .env.example to .env and add GEMINI_API_KEY / GROQ_API_KEY for LLM replies
 uvicorn app.main:app --reload --port 8080
 ```
+
+Deploy directly to **Google Cloud Run** using the included `Dockerfile`:
+
+```bash
+gcloud run deploy aegis-swarm --source . --region asia-south1 --allow-unauthenticated --set-env-vars GEMINI_API_KEY=YOUR_KEY
+```
+
+### Google Services Integration
+* **Google Gemini (`google-genai`, `gemini-3.8-flash`)**: Powers structured JSON distress extraction (`POST /api/report`), live tactical situation reports (`POST /api/sitrep`), and the citizen Survival Guide (`POST /api/survival-guide`) with deterministic offline fallback.
+* **Google Cloud Run**: Containerized with `Dockerfile` + `.dockerignore` (`PORT` & `AEGIS_TRUST_PROXY=1` preconfigured) for zero-ops autoscaling HTTPS deployment.
+* **Antigravity**: Multi-agent implementation, verification, and browser testing workflow.
 
 Open `http://127.0.0.1:8080` in your browser.
 

@@ -5,7 +5,7 @@ from typing import Any, Callable
 
 import httpx
 
-from app.models import HazardInjection, RoadStatus, WeatherZone, WorldState
+from app.models import HazardInjection, RoadStatus, WorldState
 from app.seed import haversine_km
 
 

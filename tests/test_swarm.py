@@ -300,7 +300,8 @@ class TestApiEndpoints(unittest.TestCase):
 
     def test_survival_guide_offline_fallback_and_validation(self) -> None:
         self.client.post("/api/hazards", json={"edge_id": "E-RIV-CROSS", "force_block": True})
-        with patch("app.survival_bot._get_groq_api_key", return_value=""):
+        with patch("app.survival_bot._get_gemini_api_key", return_value=""), \
+             patch("app.survival_bot._get_groq_api_key", return_value=""):
             res = self.client.post(
                 "/api/survival-guide",
                 json={"question": "How do we purify flood water and reach shelter safely?"},
@@ -324,12 +325,30 @@ class TestApiEndpoints(unittest.TestCase):
         fake_client = AsyncMock()
         fake_client.__aenter__.return_value.post = AsyncMock(return_value=fake_resp)
 
-        with patch("app.survival_bot._get_groq_api_key", return_value="test_key"), \
+        with patch("app.survival_bot._get_gemini_api_key", return_value=""), \
+             patch("app.survival_bot._get_groq_api_key", return_value="test_key"), \
              patch("app.survival_bot.httpx.AsyncClient", return_value=fake_client):
             res = self.client.post("/api/survival-guide", json={"question": "Where is safe?"})
         self.assertEqual(res.status_code, 200)
         data = res.json()
         self.assertEqual(data["mode"], "groq-llm")
+        self.assertNotIn("**", data["answer"])
+        self.assertIn("Enikepadu High-Ground Triage", data["answer"])
+
+    def test_survival_guide_gemini_primary_path(self) -> None:
+        fake_interaction = MagicMock()
+        fake_interaction.output_text = "**Move to** Enikepadu High-Ground Triage."
+        fake_client = MagicMock()
+        fake_client.interactions.create.return_value = fake_interaction
+        fake_genai = types.SimpleNamespace(Client=MagicMock(return_value=fake_client))
+        fake_google = types.SimpleNamespace(genai=fake_genai)
+
+        with patch("app.survival_bot._get_gemini_api_key", return_value="gem-test-key"), \
+             patch.dict(sys.modules, {"google": fake_google, "google.genai": fake_genai}):
+            res = self.client.post("/api/survival-guide", json={"question": "Where is safe?"})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["mode"], "gemini-3.8-flash")
         self.assertNotIn("**", data["answer"])
         self.assertIn("Enikepadu High-Ground Triage", data["answer"])
 
