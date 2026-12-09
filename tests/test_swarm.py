@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import unittest
+from fastapi.testclient import TestClient
+
+from app.agents import SwarmCoordinator
+from app.main import app, runtime
+from app.models import (
+    HazardInjection,
+    OrderPriority,
+    OrderStatus,
+    ReliefOrderCreate,
+    RoadStatus,
+    SupplyType,
+    VehicleCapability,
+)
+from app.routing import find_safe_route
+
+
+class TestSafeRouting(unittest.TestCase):
+    def test_standard_truck_avoids_flooded_all_weather_bridge(self) -> None:
+        swarm = SwarmCoordinator()
+        # E-RIV-CROSS (JCT-RIVER <-> JCT-CROSS) starts DEGRADED with requires_all_weather=True
+        std_route = find_safe_route(swarm.world, "JCT-RIVER", "JCT-CROSS", VehicleCapability.STANDARD)
+        amp_route = find_safe_route(swarm.world, "JCT-RIVER", "JCT-CROSS", VehicleCapability.AMPHIBIOUS)
+
+        self.assertIsNotNone(std_route)
+        self.assertIsNotNone(amp_route)
+        assert std_route is not None and amp_route is not None
+
+        # Standard truck must detour around JCT-HIGHPASS instead of crossing E-RIV-CROSS directly
+        self.assertGreater(len(std_route.path), 2)
+        self.assertEqual(amp_route.path, ["JCT-RIVER", "JCT-CROSS"])
+
+    def test_unreachable_when_all_incident_edges_blocked(self) -> None:
+        swarm = SwarmCoordinator()
+        for eid in ("E-RIDGE-BASIN", "E-CROSS-BASIN"):
+            swarm.world.edges[eid].status = RoadStatus.BLOCKED
+        route = find_safe_route(swarm.world, "HUB-CENTRAL", "SHL-BASIN", VehicleCapability.AMPHIBIOUS)
+        self.assertIsNone(route)
+
+
+class TestSwarmCollaboration(unittest.TestCase):
+    def test_multi_leg_split_order_and_full_delivery(self) -> None:
+        swarm = SwarmCoordinator()
+        # Request 230 units of water (> max single vehicle capacity of 220) -> must split across >= 2 legs
+        order = swarm.submit_order(
+            ReliefOrderCreate(
+                target_node="SHL-DELTA",
+                supply_type=SupplyType.WATER,
+                quantity=230,
+                priority=OrderPriority.CRITICAL,
+            )
+        )
+        self.assertGreaterEqual(len(order.legs), 2)
+        self.assertEqual(sum(leg.quantity for leg in order.legs), 230)
+        self.assertEqual(order.status, OrderStatus.IN_TRANSIT)
+
+        # Advance ticks with stable weather until delivered
+        for _ in range(40):
+            swarm.step(drift_weather=False)
+            if order.status == OrderStatus.DELIVERED:
+                break
+
+        self.assertEqual(order.status, OrderStatus.DELIVERED)
+        self.assertEqual(order.fulfilled_qty, 230)
+
+    def test_mid_transit_dynamic_reroute_on_road_collapse(self) -> None:
+        swarm = SwarmCoordinator()
+        order = swarm.submit_order(
+            ReliefOrderCreate(
+                target_node="SHL-BASIN",
+                supply_type=SupplyType.MEDICAL,
+                quantity=80,
+                priority=OrderPriority.CRITICAL,
+            )
+        )
+        self.assertEqual(order.status, OrderStatus.IN_TRANSIT)
+        veh_id = order.legs[0].vehicle_id
+        veh = swarm.world.vehicles[veh_id]
+        initial_route = list(veh.route)
+        self.assertGreaterEqual(len(initial_route), 2)
+
+        # Block the first edge on the active vehicle's planned route and assert immediate rerouting
+        blocked_pair = {initial_route[0], initial_route[1]}
+        target_edge = next(
+            e for e in swarm.world.edges.values()
+            if {e.from_node, e.to_node} == blocked_pair
+        )
+        res = swarm.inject_hazard(
+            HazardInjection(edge_id=target_edge.id, force_block=True, reason="Bridge washout on active corridor")
+        )
+        self.assertIn(veh_id, res["rerouted_vehicles"])
+        self.assertGreaterEqual(swarm.world.metrics.reroutes_performed, 1)
+        self.assertNotEqual(veh.route, initial_route)
+
+        # Vehicle must still reach the shelter along the safe detour
+        for _ in range(40):
+            swarm.step(drift_weather=False)
+            if order.status == OrderStatus.DELIVERED:
+                break
+        self.assertEqual(order.status, OrderStatus.DELIVERED)
+
+        # Also test storm flood surge closing Riverbend Bridge
+        swarm.inject_hazard(HazardInjection(zone_id="WZ-RIVER", rainfall_mmh=120.0, flood_depth_m=1.6))
+        self.assertEqual(swarm.world.edges["E-RIV-CROSS"].status, RoadStatus.BLOCKED)
+
+    def test_natural_language_distress_report(self) -> None:
+        swarm = SwarmCoordinator()
+        actions = swarm.process_natural_report(
+            "Riverbend bridge flooded! Urgent 90 medical kits needed at Delta Relief Camp"
+        )
+        self.assertEqual(len(actions["hazards"]), 1)
+        self.assertEqual(len(actions["orders"]), 1)
+        self.assertEqual(swarm.world.edges["E-RIV-CROSS"].status, RoadStatus.BLOCKED)
+        created_order = swarm.world.orders[actions["orders"][0]]
+        self.assertEqual(created_order.target_node, "SHL-DELTA")
+        self.assertEqual(created_order.supply_type, SupplyType.MEDICAL)
+        self.assertEqual(created_order.quantity, 90)
+        self.assertEqual(created_order.priority, OrderPriority.CRITICAL)
+
+    def test_nl_shelter_collision_pinecrest(self) -> None:
+        swarm = SwarmCoordinator()
+        actions = swarm.process_natural_report("Urgent 50 shelter tarps needed at Pinecrest Triage")
+        self.assertEqual(len(actions["orders"]), 1)
+        order = swarm.world.orders[actions["orders"][0]]
+        self.assertEqual(order.target_node, "SHL-RIDGE")
+        self.assertEqual(order.supply_type, SupplyType.SHELTER)
+        self.assertEqual(order.quantity, 50)
+
+    def test_stranded_recovery_and_no_phantom_route(self) -> None:
+        swarm = SwarmCoordinator()
+        order = swarm.submit_order(
+            ReliefOrderCreate(
+                target_node="SHL-BASIN",
+                supply_type=SupplyType.MEDICAL,
+                quantity=60,
+                priority=OrderPriority.CRITICAL,
+            )
+        )
+        veh_id = order.legs[0].vehicle_id
+        veh = swarm.world.vehicles[veh_id]
+
+        # Cut off all access to SHL-BASIN -> vehicle must become STRANDED with empty route & valid pending_goal
+        swarm.inject_hazard(HazardInjection(edge_id="E-RIDGE-BASIN", force_block=True, reason="Rockslide"))
+        swarm.inject_hazard(HazardInjection(edge_id="E-CROSS-BASIN", force_block=True, reason="Flooded"))
+        self.assertEqual(veh.status.value, "stranded")
+        self.assertEqual(veh.route, [])
+        self.assertEqual(veh.pending_goal, "SHL-BASIN")
+        self.assertEqual(order.status, OrderStatus.BLOCKED)
+
+        # Reopen E-RIDGE-BASIN -> vehicle recovers automatically and finishes delivery
+        swarm.inject_hazard(HazardInjection(edge_id="E-RIDGE-BASIN", force_block=False, reason="Cleared"))
+        for _ in range(30):
+            swarm.step(drift_weather=False)
+            if order.status == OrderStatus.DELIVERED:
+                break
+        self.assertEqual(order.status, OrderStatus.DELIVERED)
+        self.assertIsNone(veh.pending_goal)
+
+    def test_proactive_shelter_flood_warning(self) -> None:
+        swarm = SwarmCoordinator()
+        swarm.inject_hazard(HazardInjection(zone_id="WZ-DELTA", rainfall_mmh=110.0, flood_depth_m=1.3))
+        intents = [m.intent for m in swarm.world.messages]
+        self.assertIn("SHELTER_FLOOD_WARNING", intents)
+
+    def test_inventory_conservation_across_orders(self) -> None:
+        swarm = SwarmCoordinator()
+        initial_water = sum(s.inventory.get(SupplyType.WATER, 0) for s in swarm.world.suppliers.values())
+        o1 = swarm.submit_order(ReliefOrderCreate(target_node="SHL-DELTA", supply_type=SupplyType.WATER, quantity=200))
+        o2 = swarm.submit_order(ReliefOrderCreate(target_node="SHL-BASIN", supply_type=SupplyType.WATER, quantity=180))
+        for s in swarm.world.suppliers.values():
+            self.assertGreaterEqual(s.available(SupplyType.WATER), 0)
+            self.assertGreaterEqual(s.reserved.get(SupplyType.WATER, 0), 0)
+        for _ in range(45):
+            swarm.step(drift_weather=False)
+        remaining_water = sum(s.inventory.get(SupplyType.WATER, 0) for s in swarm.world.suppliers.values())
+        self.assertEqual(initial_water - remaining_water, o1.fulfilled_qty + o2.fulfilled_qty)
+
+
+class TestApiEndpoints(unittest.TestCase):
+    def setUp(self) -> None:
+        runtime.auto_monitor = False
+        runtime.coordinator.reset()
+        self.client = TestClient(app)
+
+    def test_end_to_end_api_flow(self) -> None:
+        assert self.client.get("/").status_code == 200
+        health = self.client.get("/api/health").json()
+        self.assertEqual(health["status"], "ok")
+
+        # Preview safe route
+        preview = self.client.get(
+            "/api/route-preview",
+            params={"from_node": "HUB-CENTRAL", "to_node": "SHL-BASIN", "capability": "standard"},
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertGreater(preview.json()["eta_minutes"], 0)
+
+        # Create order via API
+        order_res = self.client.post(
+            "/api/orders",
+            json={"target_node": "SHL-RIDGE", "supply_type": "food", "quantity": 60, "priority": "high"},
+        )
+        self.assertEqual(order_res.status_code, 200)
+        self.assertEqual(order_res.json()["order"]["status"], "in_transit")
+
+        # Inject hazard + step
+        haz_res = self.client.post(
+            "/api/hazards",
+            json={"edge_id": "E-RIV-CROSS", "force_block": True, "reason": "Test block"},
+        )
+        self.assertEqual(haz_res.status_code, 200)
+
+        step_res = self.client.post("/api/step?drift_weather=false")
+        self.assertEqual(step_res.status_code, 200)
+        self.assertEqual(step_res.json()["step"]["tick"], 1)
+
+        # Validation error check on invalid node
+        bad = self.client.post(
+            "/api/orders",
+            json={"target_node": "NO-SUCH-NODE", "supply_type": "water", "quantity": 10},
+        )
+        self.assertEqual(bad.status_code, 404)
+
+    def test_security_headers_xss_escaping_and_accessibility_markup(self) -> None:
+        home = self.client.get("/")
+        self.assertEqual(home.status_code, 200)
+        self.assertEqual(home.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(home.headers.get("x-frame-options"), "DENY")
+        self.assertIn("default-src 'self'", home.headers.get("content-security-policy", ""))
+        self.assertIn("escapeHtml", home.text)
+        self.assertIn('aria-live="polite"', home.text)
+        self.assertIn('role="img"', home.text)
+
+        # Oversized reason rejected at trust boundary
+        too_long = self.client.post(
+            "/api/hazards",
+            json={"edge_id": "E-RIV-CROSS", "force_block": True, "reason": "x" * 300},
+        )
+        self.assertEqual(too_long.status_code, 422)
+
+        # XSS payload in NL report is stored safely as plain text for UI escaping
+        xss_res = self.client.post(
+            "/api/report",
+            json={"text": "<img src=x onerror=alert(1)> urgent water needed at Delta"},
+        )
+        self.assertEqual(xss_res.status_code, 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
