@@ -104,4 +104,11 @@ test("renderState renders orders, messages, and accessible status table with esc
   assert.ok(tableHtml.includes("&lt;b&gt;Flood&lt;/b&gt;"));
   assert.ok(tableHtml.includes("Krishnalanka Camp"));
   assert.ok(tableHtml.includes("DELTA-VAN"));
+
+  const kpiHtml = elements.get("kpiStrip").innerHTML;
+  assert.ok(kpiHtml.includes("Active Orders"));
+  assert.ok(kpiHtml.includes("Dynamic Reroutes"));
+
+  const offlineHelp = ui.localOfflineSurvivalReply("How do we purify drinking water?");
+  assert.ok(offlineHelp.includes("Boil water"));
 });

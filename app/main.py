@@ -336,6 +336,28 @@ async def preview_route(
         }
 
 
+@app.get("/api/export")
+async def export_incident_report() -> JSONResponse:
+    """Download a structured JSON after-action operational report."""
+    async with runtime.lock:
+        snap = runtime.snapshot()
+        payload = {
+            "exported_at_tick": snap["metrics"]["tick"],
+            "scenario": snap["scenario"],
+            "metrics": snap["metrics"],
+            "orders": list(snap["orders"].values()),
+            "blocked_corridors": [
+                e for e in snap["edges"].values() if e["status"] in ("blocked", "degraded")
+            ],
+            "fleet": list(snap["vehicles"].values()),
+            "agent_audit_log": snap["messages"],
+        }
+    return JSONResponse(
+        content=payload,
+        headers={"Content-Disposition": 'attachment; filename="aegis-incident-report.json"'},
+    )
+
+
 @app.post("/api/reset")
 async def reset_world(request: Request) -> dict[str, Any]:
     _verify_operator_key(request)

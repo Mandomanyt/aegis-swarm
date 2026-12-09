@@ -251,6 +251,7 @@ class SwarmCoordinator:
         block_words = (
             "block", "collapse", "washed out", "submerged", "impassable",
             "cut off", "flooded", "flood water", "floodwater", "water rising", "crack",
+            "varada", "munigindi", "koolindi", "bandh",
         )
         if any(w in lower for w in block_words):
             matched_edge_id: str | None = None
@@ -311,6 +312,8 @@ class SwarmCoordinator:
             "water level",
             "flood water",
             "floodwater",
+            "varada neeru",
+            "varada water",
             "power line down",
             "power lines down",
             "power outage",
@@ -320,16 +323,17 @@ class SwarmCoordinator:
             supply_text = supply_text.replace(phrase, " ")
 
         supply_map = {
-            SupplyType.WATER: ("water", "hydration", "drinking"),
-            SupplyType.MEDICAL: ("medical", "medicine", "first aid", "insulin", "kit"),
-            SupplyType.FOOD: ("food", "ration", "meal", "rice"),
+            SupplyType.WATER: ("water", "hydration", "drinking", "neeru", "neellu"),
+            SupplyType.MEDICAL: ("medical", "medicine", "first aid", "insulin", "kit", "mandulu"),
+            SupplyType.FOOD: ("food", "ration", "meal", "rice", "bhojanam", "annam"),
             SupplyType.SHELTER: ("shelter", "tarp", "tent", "blanket"),
-            SupplyType.POWER: ("power", "generator", "battery", "solar"),
+            SupplyType.POWER: ("power", "generator", "battery", "solar", "current"),
         }
         supply_intent_words = (
             "need", "needed", "send", "deliver", "delivery", "dispatch", "urgent",
             "shortage", "require", "supply", "supplies", "kit", "kits", "ration",
             "rations", "generator", "tarp", "tarps", "tent", "medicine", "trapped", "stranded",
+            "kavali", "pampandi", "pampu", "sahayam", "avasaranga", "packets",
         )
         has_qty = bool(re.search(r"\b\d{1,4}\b", supply_text))
         has_supply_intent = has_qty or any(w in supply_text for w in supply_intent_words)

@@ -500,6 +500,24 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertEqual(data["weather"]["rainfall_mmh"], 72.5)
         self.assertGreaterEqual(data["state"]["weather_zones"]["WZ-RIVER"]["flood_depth_m"], 1.2)
 
+    def test_tanglish_nlu_dispatch_and_export_report(self) -> None:
+        swarm = SwarmCoordinator()
+        false_water = swarm.process_natural_report("Prakasam daggara varada neeru perugutondi")
+        self.assertEqual(len(false_water["hazards"]), 1)
+        self.assertEqual(false_water["orders"], [])
+
+        tanglish_ok = swarm.process_natural_report("Krishnalanka ki 50 neeru packets pampandi")
+        self.assertEqual(len(tanglish_ok["orders"]), 1)
+        order = swarm.world.orders[tanglish_ok["orders"][0]]
+        self.assertEqual(order.target_node, "SHL-BASIN")
+        self.assertEqual(order.supply_type, SupplyType.WATER)
+        self.assertEqual(order.quantity, 50)
+
+        exp = self.client.get("/api/export")
+        self.assertEqual(exp.status_code, 200)
+        self.assertIn("aegis-incident-report.json", exp.headers.get("content-disposition", ""))
+        self.assertIn("agent_audit_log", exp.json())
+
 
 if __name__ == "__main__":
     unittest.main()

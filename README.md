@@ -79,11 +79,11 @@ aegis-swarm/
 │   ├── main.py          # FastAPI server, SSE /api/stream, /healthz, rate limiter, strict CSP, REST API
 │   └── static/
 │       ├── vendor/      # Locally bundled Leaflet 1.9.4 JS & CSS (zero external script CDNs)
-│       ├── index.html   # Light-Theme App-Shell tactical UI
-│       ├── styles.css   # High-contrast light theme, focus-visible rings & responsive layout
-│       └── app.js       # Interactive Leaflet Vijayawada map, popups, SSE & Help Bot
+│       ├── index.html   # Multi-view Command Dashboard UI (Map, Orders & Fleet, Depots & Network, Help Desk)
+│       ├── styles.css   # High-contrast dashboard theme, focus-visible rings & responsive layout
+│       └── app.js       # Interactive Leaflet Vijayawada map, offline Survival Guide backup, SSE & Help Bot
 ├── tests/
-│   ├── test_swarm.py    # 24 Python unit, API, live-weather, security, SSE, SQLite WAL, Gemini/Groq & rate-limit tests
+│   ├── test_swarm.py    # 25 Python unit, API, live-weather, Tanglish NLU, export, security, SSE & SQLite tests
 │   └── test_ui.mjs      # Node.js native test suite executing app.js DOM rendering & XSS escaping
 ├── .env.example         # Optional env vars template (GEMINI_API_KEY, GROQ_API_KEY, AEGIS_API_KEY)
 ├── requirements.txt
@@ -98,7 +98,8 @@ aegis-swarm/
 * `POST /api/scenario` — Switch between `flood`, `cyclone`, and `earthquake` disaster scenarios
 * `POST /api/weather/sync` — Sync live Vijayawada rainfall and wind via Open-Meteo (with deterministic fallback)
 * `POST /api/orders` — Dispatch a structured relief order with AI route explanation
-* `POST /api/report` — Submit a free-text field distress report (deterministic + non-blocking Gemini/Groq fallback; requests clarification on unknown landmarks)
+* `POST /api/report` — Submit a free-text field distress report (English/Tanglish deterministic + non-blocking Gemini/Groq fallback; requests clarification on unknown landmarks)
+* `GET /api/export` — Download structured JSON after-action incident report
 * `POST /api/sitrep` — Generate a live tactical AI situation briefing
 * `POST /api/survival-guide` — Query the live-telemetry Survival Guide Help Desk bot
 * `POST /api/hazards` — Inject a road block, road clearance, or storm surge (triggers immediate rerouting)

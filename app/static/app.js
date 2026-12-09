@@ -43,9 +43,22 @@ async function api(path, method = "GET", body = null) {
     const err = await res.json().catch(() => ({}));
     const msg = err.detail || res.statusText || "Request failed";
     showBanner(msg, true);
-    throw new Error(msg);
+    const error = new Error(msg);
+    error.isHttp = true;
+    error.status = res.status;
+    throw error;
   }
   return res.json();
+}
+
+function setConnectionStatus(online) {
+  const monBtn = document.getElementById("toggleMonitorBtn");
+  const monLbl = document.getElementById("monitorLabel");
+  if (!monBtn || !monLbl) return;
+  if (!online) {
+    monLbl.textContent = "OFFLINE";
+    monBtn.className = "btn btn-live offline";
+  }
 }
 
 function switchTab(tabKey) {
@@ -59,6 +72,14 @@ function switchTab(tabKey) {
     pane.classList.toggle("active", active);
     pane.hidden = !active;
   });
+  const mapCard = document.getElementById("mapPanelCard");
+  const workspace = document.getElementById("mainWorkspace");
+  const isMapView = tabKey === "swarm";
+  if (mapCard) mapCard.hidden = !isMapView;
+  if (workspace) workspace.classList.toggle("full-view", !isMapView);
+  if (isMapView && map) {
+    setTimeout(() => { if (map) map.invalidateSize(); }, 50);
+  }
 }
 
 function pillClass(status) {
@@ -175,6 +196,17 @@ function renderState(state) {
     <span class="stat-pill ${m.blocked_roads ? "warn" : ""}">Closed: <strong>${Number(m.blocked_roads)}</strong></span>
     <span class="stat-pill">Reroutes: <strong>${Number(m.reroutes_performed)}</strong></span>
   `;
+
+  const kpiStrip = document.getElementById("kpiStrip");
+  if (kpiStrip) {
+    const totalVehs = Object.keys(state.vehicles || {}).length || 4;
+    kpiStrip.innerHTML = `
+      <div class="kpi-card"><div class="kpi-label">Active Orders</div><div class="kpi-val">${Number(m.active_orders)}</div><div class="kpi-sub">${Number(m.delivered_orders)} delivered</div></div>
+      <div class="kpi-card"><div class="kpi-label">Fleet En Route</div><div class="kpi-val">${Number(m.active_vehicles)} / ${totalVehs}</div><div class="kpi-sub">Active vehicles</div></div>
+      <div class="kpi-card"><div class="kpi-label">Disrupted Roads</div><div class="kpi-val">${Number(m.blocked_roads)} closed</div><div class="kpi-sub">${Number(m.degraded_roads || 0)} caution corridors</div></div>
+      <div class="kpi-card"><div class="kpi-label">Dynamic Reroutes</div><div class="kpi-val">${Number(m.reroutes_performed)}</div><div class="kpi-sub">Autonomous detours</div></div>
+    `;
+  }
 
   const ordersBadge = document.getElementById("ordersBadge");
   ordersBadge.textContent = String(m.active_orders);
@@ -599,11 +631,42 @@ function startEventStream() {
     } catch (_) {}
   };
   source.onerror = () => {
+    setConnectionStatus(false);
     // EventSource retries automatically; keep one fallback poll if closed
     if (source.readyState === EventSource.CLOSED) {
       setInterval(refresh, 2500);
     }
   };
+}
+
+function localOfflineSurvivalReply(question) {
+  const q = question.toLowerCase();
+  const state = lastState;
+  const blocked = state
+    ? Object.values(state.edges || {})
+        .filter((e) => e.status === "blocked")
+        .map((e) => `${state.nodes?.[e.from_node]?.name || e.from_node} <-> ${state.nodes?.[e.to_node]?.name || e.to_node}`)
+    : [];
+  const safeShelters = state
+    ? Object.values(state.nodes || {})
+        .filter((n) => n.kind === "shelter" && !n.flood_prone)
+        .map((n) => n.name)
+    : ["Enikepadu High-Ground Triage"];
+  const safeList = safeShelters.length ? safeShelters.join(", ") : "Enikepadu High-Ground Triage";
+  const avoidLine = blocked.length
+    ? `Avoid closed roads: ${blocked.join(", ")}.`
+    : "Watch for standing water along river crossings.";
+
+  if (/(water|drink|boil|purify|neeru|neellu|hydration)/.test(q)) {
+    return `Boil water for at least 1 full minute (or use 2 drops unscented bleach per liter, wait 30 min). Never drink floodwater. ${avoidLine} Request water at ${safeList}.`;
+  }
+  if (/(medical|first aid|injury|bleed|triage|mandulu|fever|cut)/.test(q)) {
+    return `Apply firm direct pressure to bleeding wounds with clean cloth, keep injured people warm and above floodwater, and disinfect cuts immediately. Safest triage: ${safeList}. ${avoidLine}`;
+  }
+  if (/(power|electric|wire|shock|generator|current)/.test(q)) {
+    return `Stay away from downed power lines and standing water near electrical panels. Run portable generators strictly outdoors at least 6m from doors/windows. ${avoidLine}`;
+  }
+  return `Move to high-ground shelter (${safeList}). ${avoidLine} Never walk or drive through moving floodwater (15cm knocks people down; 30cm floats vehicles).`;
 }
 
 function appendChat(role, meta, text) {
@@ -633,8 +696,14 @@ async function askSurvivalGuide(questionText) {
     const modeLabel = res.mode === "groq-llm" ? "Groq AI · Live Telemetry" : "Offline Safety Engine";
     document.getElementById("guideModeBadge").textContent = res.mode === "groq-llm" ? "Groq AI" : "Offline Engine";
     appendChat("bot", `Survival Guide (${modeLabel})`, res.answer);
-  } catch (_) {
-    appendChat("bot", "Survival Guide", "Unable to reach server right now. Move to high ground and avoid floodwater.");
+  } catch (err) {
+    if (err && err.isHttp) {
+      appendChat("bot", "Survival Guide", err.message || "Please enter at least 2 characters.");
+    } else {
+      setConnectionStatus(false);
+      document.getElementById("guideModeBadge").textContent = "Offline Backup";
+      appendChat("bot", "Survival Guide (Offline Browser Backup)", localOfflineSurvivalReply(q));
+    }
   } finally {
     btn.disabled = false;
   }
@@ -812,6 +881,23 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  const exportBtn = document.getElementById("exportBtn");
+  if (exportBtn) {
+    exportBtn.addEventListener("click", async () => {
+      try {
+        const data = await api("/api/export");
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "aegis-incident-report.json";
+        a.click();
+        URL.revokeObjectURL(url);
+        showBanner("Downloaded after-action incident report (aegis-incident-report.json).");
+      } catch (_) {}
+    });
+  }
+
   refresh();
   startEventStream();
 });
@@ -823,5 +909,6 @@ if (typeof module !== "undefined" && module.exports) {
     buildSituationText,
     renderState,
     renderAccessibleTable,
+    localOfflineSurvivalReply,
   };
 }
