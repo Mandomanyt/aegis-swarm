@@ -28,17 +28,17 @@ def _get_groq_api_key() -> str:
 
 def _build_region_snapshot(world: WorldState) -> tuple[str, list[str], list[str]]:
     blocked = [
-        f"{e.id} ({world.nodes[e.from_node].name} <-> {world.nodes[e.to_node].name}: {e.reason or 'Blocked'})"
+        f"{world.nodes[e.from_node].name} to {world.nodes[e.to_node].name} ({e.reason or 'Blocked'})"
         for e in world.edges.values()
         if e.status == RoadStatus.BLOCKED
     ]
     degraded = [
-        f"{e.id} ({world.nodes[e.from_node].name} <-> {world.nodes[e.to_node].name}: {e.reason or 'Degraded'})"
+        f"{world.nodes[e.from_node].name} to {world.nodes[e.to_node].name} ({e.reason or 'Degraded'})"
         for e in world.edges.values()
         if e.status == RoadStatus.DEGRADED
     ]
     shelters = [
-        f"{n.name} ({n.id}, elevation {n.elevation_m}m{', flood-prone' if n.flood_prone else ', high ground'})"
+        f"{n.name} (elevation {n.elevation_m}m{', flood-prone' if n.flood_prone else ', safe high ground'})"
         for n in world.nodes.values()
         if n.kind == "shelter"
     ]
@@ -100,10 +100,10 @@ async def ask_survival_guide(world: WorldState, question: str) -> SurvivalGuideR
 
     if api_key:
         system_prompt = (
-            "You are AegisSwarm Survival Guide, a calm, concise emergency response & civilian safety assistant. "
+            "You are AegisSwarm Survival Guide, a calm, empathetic emergency response & civilian safety assistant. "
             "Give practical, actionable survival advice grounded in the LIVE REGION TELEMETRY below. "
-            "Always name specific blocked roads to avoid and safer high-ground shelters when relevant. "
-            "Keep answers under 90 words in plain text (no markdown **bold** syntax), concise bullets or 3 short sentences, zero fluff.\n\n"
+            "Use plain human place names (never internal codes like SHL-RIDGE or E-HUB-RIV). "
+            "Keep answers under 85 words in clean plain text (no markdown **bold** asterisks), concise bullets or 3 short sentences.\n\n"
             f"LIVE REGION TELEMETRY:\n{snapshot}"
         )
         try:
@@ -124,7 +124,7 @@ async def ask_survival_guide(world: WorldState, question: str) -> SurvivalGuideR
                     )
                     if resp.status_code == 200:
                         data = resp.json()
-                        content = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                        content = data.get("choices", [{}])[0].get("message", {}).get("content", "").replace("**", "").strip()
                         if content:
                             return SurvivalGuideResponse(
                                 answer=content,

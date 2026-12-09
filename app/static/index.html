@@ -16,22 +16,21 @@
         </svg>
       </div>
       <div>
-        <h1>AegisSwarm Command</h1>
-        <p class="subtitle">Autonomous Emergency Response &amp; Supply Logistics</p>
+        <h1>AegisSwarm</h1>
+        <p class="subtitle">Emergency Relief &amp; Safe-Route Coordination</p>
       </div>
     </div>
 
-    <div class="toolbar" role="toolbar" aria-label="Quick Scenarios and Simulation Controls">
-      <button id="demoDispatchBtn" type="button" class="btn btn-primary">1. Dispatch Medical Aid</button>
-      <button id="demoFloodBtn" type="button" class="btn btn-warn">2. Trigger Flash Flood</button>
+    <div class="toolbar" role="toolbar" aria-label="Guided Actions and Simulation Controls">
+      <button id="demoDispatchBtn" type="button" class="btn btn-primary">1. Dispatch Aid</button>
+      <button id="demoFloodBtn" type="button" class="btn btn-warn">2. Flash Flood</button>
       <button id="resetBtn" type="button" class="btn">Reset</button>
       <span class="divider" aria-hidden="true"></span>
       <button id="toggleMonitorBtn" type="button" class="btn btn-live" aria-pressed="true">
         <span id="statusDot" class="live-dot" aria-hidden="true"></span>
         <span id="monitorLabel">LIVE</span>
       </button>
-      <button id="stepBtn" type="button" class="btn" title="Advance simulation by 4 minutes">+4m Step</button>
-      <button id="openGuideBtn" type="button" class="btn btn-guide">Survival Guide Bot</button>
+      <button id="stepBtn" type="button" class="btn" title="Advance simulation by 4 minutes">+4m</button>
     </div>
   </header>
 
@@ -41,31 +40,40 @@
     <section class="card map-panel" aria-labelledby="mapTitle">
       <div class="panel-head">
         <div class="panel-title-wrap">
-          <h2 id="mapTitle">Regional Tactical Network</h2>
-          <span id="tickLabel" class="chip">Tick 0 · 0m elapsed</span>
+          <h2 id="mapTitle">Regional Crisis Map</h2>
+          <span id="simTimeLabel" class="chip">Sim +0m · Click any road or shelter</span>
         </div>
-        <div class="mini-stats" id="miniStats" aria-label="Key Live Counters"></div>
+        <div class="mini-stats" id="miniStats" aria-label="Live Operational Counters"></div>
       </div>
 
       <div class="map-frame">
         <svg id="mapSvg" viewBox="0 0 960 580" role="img"
-          aria-label="Light cartographic regional map showing storm flood cells, clear, degraded, and blocked roads, warehouses, shelters, and active relief convoys"></svg>
+          aria-label="Interactive regional crisis map showing terrain elevation, river flood zones, road statuses, supply hubs, shelters, and active relief vehicles"></svg>
+        <div id="mapInspector" class="map-inspector" hidden aria-live="polite"></div>
       </div>
 
       <div class="legend" aria-label="Map Legend">
-        <span><i class="swatch swatch-clear" aria-hidden="true"></i>Clear Road</span>
-        <span><i class="swatch swatch-degraded" aria-hidden="true"></i>Degraded (4x4 / Amphibious)</span>
-        <span><i class="swatch swatch-blocked" aria-hidden="true"></i>Blocked [X]</span>
-        <span><i class="swatch swatch-route" aria-hidden="true"></i>Active Convoy Detour</span>
-        <span><i class="swatch swatch-storm" aria-hidden="true"></i>Storm / Flood Cell</span>
+        <span><i class="swatch swatch-clear" aria-hidden="true"></i>Open Highway</span>
+        <span><i class="swatch swatch-degraded" aria-hidden="true"></i>Flooded (4x4 / Amphibious)</span>
+        <span><i class="swatch swatch-blocked" aria-hidden="true"></i>Closed</span>
+        <span><i class="swatch swatch-route" aria-hidden="true"></i>Active Detour</span>
+        <span><i class="swatch swatch-storm" aria-hidden="true"></i>Storm Cell</span>
       </div>
 
       <div id="situationStrip" class="situation-strip" aria-live="polite">
-        <span class="sit-tag">LIVE SITUATION</span>
-        <span id="situationText">All corridors clear or monitored. Click "1. Dispatch Medical Aid" or submit an order below.</span>
+        <span class="sit-tag">LIVE BRIEF</span>
+        <span id="situationText">All routes monitored. Click "1. Dispatch Aid" or click any shelter on the map.</span>
       </div>
 
-      <div class="dispatch-stack">
+      <div class="dispatch-box">
+        <div class="dispatch-head">
+          <span class="dispatch-title">Send Supplies or Report Incident</span>
+          <div class="mode-switch" role="group" aria-label="Input Mode">
+            <button id="modeFormBtn" type="button" class="mode-btn active">Quick Form</button>
+            <button id="modeTextBtn" type="button" class="mode-btn">Field Text</button>
+          </div>
+        </div>
+
         <form id="quickOrderForm" class="quick-row">
           <span class="row-prefix">Send</span>
           <label for="qtyInput" class="sr-only">Quantity</label>
@@ -73,7 +81,7 @@
           <label for="supplySelect" class="sr-only">Supply Type</label>
           <select id="supplySelect">
             <option value="medical">Medical Kits</option>
-            <option value="water">Water</option>
+            <option value="water">Clean Water</option>
             <option value="food">Food Rations</option>
             <option value="shelter">Shelter Tarps</option>
             <option value="power">Generators</option>
@@ -90,69 +98,71 @@
           <button type="submit" class="btn btn-primary">Dispatch</button>
         </form>
 
-        <form id="nlForm" class="nl-row">
+        <form id="nlForm" class="nl-row" hidden>
           <label for="nlInput" class="sr-only">Field distress report</label>
           <input id="nlInput" type="text" maxlength="500"
-            placeholder="Field Report: e.g. Riverbend bridge flooded! Urgent 90 medical kits needed at Delta Relief Camp" />
-          <button type="submit" class="btn">Parse Report</button>
+            placeholder="e.g. Riverbend bridge flooded! Urgent 90 medical kits needed at Delta Relief Camp" />
+          <button type="submit" class="btn btn-primary">Analyze &amp; Act</button>
         </form>
       </div>
     </section>
 
-    <aside class="card side-panel" aria-label="Agent Swarm, Orders, Supplies, and Survival Guide">
-      <div class="tabs" role="tablist" aria-label="Workspace Views">
-        <button id="tab-swarm" type="button" class="tab active" role="tab" aria-selected="true" aria-controls="pane-swarm" data-tab="swarm">Swarm</button>
-        <button id="tab-orders" type="button" class="tab" role="tab" aria-selected="false" aria-controls="pane-orders" data-tab="orders">Orders &amp; Fleet</button>
-        <button id="tab-supplies" type="button" class="tab" role="tab" aria-selected="false" aria-controls="pane-supplies" data-tab="supplies">Supplies &amp; Roads</button>
-        <button id="tab-guide" type="button" class="tab tab-accent" role="tab" aria-selected="false" aria-controls="pane-guide" data-tab="guide">Survival Guide</button>
+    <aside class="card side-panel" aria-label="Operations Workspace">
+      <div class="tabs" role="tablist" aria-label="Operations Views">
+        <button id="tab-swarm" type="button" class="tab active" role="tab" aria-selected="true" aria-controls="pane-swarm" data-tab="swarm">Live Feed</button>
+        <button id="tab-orders" type="button" class="tab" role="tab" aria-selected="false" aria-controls="pane-orders" data-tab="orders">Orders <span id="ordersBadge" class="tab-count" hidden>0</span></button>
+        <button id="tab-supplies" type="button" class="tab" role="tab" aria-selected="false" aria-controls="pane-supplies" data-tab="supplies">Network</button>
+        <button id="tab-guide" type="button" class="tab tab-accent" role="tab" aria-selected="false" aria-controls="pane-guide" data-tab="guide">Help Bot</button>
       </div>
+
+      <div id="activeStrip" class="active-strip" hidden aria-live="polite"></div>
 
       <div id="pane-swarm" class="tab-pane active" role="tabpanel" aria-labelledby="tab-swarm">
         <div id="agentGrid" class="agent-grid"></div>
         <div class="sub-head">
-          <span>Inter-Agent Decision Timeline</span>
-          <span id="msgCount" class="muted">0 events</span>
+          <span>Agent Collaboration Log</span>
+          <span id="msgCount" class="muted">0 updates</span>
         </div>
         <div id="messagesList" class="scroll-area"></div>
       </div>
 
       <div id="pane-orders" class="tab-pane" role="tabpanel" aria-labelledby="tab-orders" hidden>
-        <div class="sub-head"><span>Active &amp; Completed Relief Orders</span></div>
+        <div class="sub-head"><span>Relief Orders</span></div>
         <div id="ordersList" class="scroll-area half-scroll"></div>
-        <div class="sub-head"><span>Vehicle Fleet Telemetry</span></div>
+        <div class="sub-head"><span>Response Fleet</span></div>
         <div id="fleetList" class="scroll-area half-scroll"></div>
       </div>
 
       <div id="pane-supplies" class="tab-pane" role="tabpanel" aria-labelledby="tab-supplies" hidden>
-        <div class="sub-head"><span>Regional Warehouse Inventory</span></div>
+        <div class="sub-head"><span>Depot Supplies</span></div>
         <div id="suppliersList" class="scroll-area half-scroll"></div>
-        <div class="sub-head"><span>Road Corridor Controls (Click to Block / Reopen)</span></div>
+        <div class="sub-head"><span>Road Corridors</span></div>
         <div id="roadsList" class="scroll-area half-scroll"></div>
       </div>
 
       <div id="pane-guide" class="tab-pane" role="tabpanel" aria-labelledby="tab-guide" hidden>
         <div class="guide-header">
           <div>
-            <strong>Emergency Survival &amp; Evacuation Guide</strong>
-            <div class="muted">Grounded in live blocked roads &amp; safe shelters</div>
+            <strong>Emergency Survival &amp; Route Help Desk</strong>
+            <div class="muted">Live-aware guidance for responders &amp; civilians</div>
           </div>
           <span id="guideModeBadge" class="pill pill-info">Ready</span>
         </div>
 
         <div class="chip-row" aria-label="Quick Survival Questions">
-          <button type="button" class="quick-chip" data-prompt="Which shelter is safest right now and what roads are blocked?">Nearest Safe Shelter?</button>
-          <button type="button" class="quick-chip" data-prompt="How do we purify flood water for drinking safely?">Flood Water Safety</button>
-          <button type="button" class="quick-chip" data-prompt="What are immediate first aid and medical triage steps during flooding?">Medical Triage Steps</button>
+          <button type="button" class="quick-chip" data-prompt="Which shelter is safest right now and which roads should we avoid?">Safest Shelter?</button>
+          <button type="button" class="quick-chip" data-prompt="How do we purify flood water for drinking safely?">Water Safety</button>
+          <button type="button" class="quick-chip" data-prompt="What are immediate first aid steps during flooding?">First Aid</button>
         </div>
 
         <div id="guideChat" class="chat-feed" aria-live="polite">
-          <div class="chat-msg bot"><div class="chat-meta">Survival Guide · Telemetry-Aware</div><div>Ask about safe evacuation routes, shelter status, water purification, or emergency first aid. Answers adapt live to blocked corridors.</div></div>
+          <div class="chat-msg bot"><div class="chat-meta">Survival Guide · Live Telemetry</div><div>Ask about safe shelters, blocked bridges, clean water, or medical first aid. Guidance adapts automatically to current flood conditions.</div></div>
         </div>
 
         <form id="guideForm" class="guide-form">
           <label for="guideInput" class="sr-only">Ask survival or route safety question</label>
-          <input id="guideInput" type="text" maxlength="400" placeholder="Ask survival or route safety question..." />
-          <button id="guideSubmitBtn" type="submit" class="btn btn-guide">Ask Guide</button>
+          <input id="guideInput" type="text" maxlength="400" placeholder="Ask about shelters, routes, water, or first aid..." />
+          <button id="guideSubmitBtn" type="submit" class="btn btn-guide">Ask</button>
         </form>
       </div>
     </aside>

@@ -61,14 +61,14 @@ def create_initial_world() -> WorldState:
     weather_zones = {
         "WZ-RIVER": WeatherZone(
             id="WZ-RIVER",
-            name="Central River Flash-Flood Cell",
+            name="Central River Storm Cell",
             center_x=475,
             center_y=305,
             radius=130,
-            rainfall_mmh=68.0,
-            wind_kmh=45.0,
-            flood_depth_m=0.65,
-            severity=0.6,
+            rainfall_mmh=44.0,
+            wind_kmh=38.0,
+            flood_depth_m=0.45,
+            severity=0.37,
         ),
         "WZ-DELTA": WeatherZone(
             id="WZ-DELTA",

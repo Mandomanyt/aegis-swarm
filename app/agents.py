@@ -88,7 +88,7 @@ class SwarmCoordinator:
 
         if drift:
             for zone in self.world.weather_zones.values():
-                delta_rain = self._rng.uniform(-6.0, 8.0)
+                delta_rain = self._rng.uniform(-5.0, 4.0)
                 zone.rainfall_mmh = round(max(0.0, min(140.0, zone.rainfall_mmh + delta_rain)), 1)
                 # Flood depth rises with heavy rain (>45 mm/h) and drains slowly below that.
                 delta_flood = (zone.rainfall_mmh - 45.0) * 0.004
