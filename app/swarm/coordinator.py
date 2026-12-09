@@ -20,7 +20,7 @@ from app.models import (
 )
 from app.routing import explain_route, remaining_eta_minutes
 from app.seed import create_initial_world
-from app.survival_bot import extract_distress_with_ai
+from app.survival_bot import DistressExtraction, extract_distress_with_ai
 from app.swarm.fleet_agent import FleetMonitorAgent
 from app.swarm.routing_agent import RoutingAgent
 from app.swarm.supplier_agent import SupplierAgent
@@ -233,7 +233,7 @@ class SwarmCoordinator:
         """Parse free-text field reports deterministically into hazards and/or relief orders."""
         # shortcut: deterministic keyword/regex NLU; process_natural_report_async() adds Groq fallback for novel phrasing.
         lower = text.lower()
-        actions: dict[str, Any] = {"hazards": [], "orders": []}
+        actions: dict[str, Any] = {"hazards": [], "orders": [], "needs_clarification": False}
 
         block_words = (
             "block", "collapse", "washed out", "submerged", "impassable",
@@ -268,7 +268,7 @@ class SwarmCoordinator:
             "east", "north", "south", "west", "shelter", "camp", "relief",
             "hub", "depot", "bridge", "high-ground", "ground", "riverbank", "triage",
         }
-        target = "SHL-DELTA"
+        target: str | None = None
         matched_shelter_name = ""
         if any(k in lower for k in ("pinecrest", "enikepadu", "high-ground", "aiims")):
             target = "SHL-RIDGE"
@@ -328,7 +328,7 @@ class SwarmCoordinator:
                     detected_supply = stype
                     break
 
-        if detected_supply:
+        if detected_supply and target:
             qty_match = re.search(r"\b(\d{1,4})\b", supply_text)
             qty = max(10, min(500, int(qty_match.group(1)))) if qty_match else 80
             priority = (
@@ -346,27 +346,36 @@ class SwarmCoordinator:
                 )
             )
             actions["orders"].append(order.id)
+        elif detected_supply and target is None:
+            actions["needs_clarification"] = True
+            self.emit(
+                "CoordinatorAgent",
+                "ALL",
+                "CLARIFICATION_NEEDED",
+                f"Supply request for {detected_supply.value} needs a specific Vijayawada shelter destination: {text[:100]}",
+            )
 
-        if not actions["hazards"] and not actions["orders"]:
+        if not actions["hazards"] and not actions["orders"] and not actions.get("needs_clarification"):
             self.emit("CoordinatorAgent", "ALL", "REPORT_LOGGED", f"Field note logged: {text}")
 
         return actions
 
-    async def process_natural_report_async(self, text: str) -> dict[str, Any]:
-        """Run deterministic extraction first; invoke Gemini/Groq structured JSON if novel phrasing wasn't matched."""
-        actions = self.process_natural_report(text)
-        if actions["hazards"] or actions["orders"]:
-            return actions
-
-        parsed = await extract_distress_with_ai(self.world, text)
+    def apply_ai_extraction(
+        self,
+        parsed: DistressExtraction | None,
+        text: str,
+        actions: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Apply structured AI distress extraction output to world state."""
+        result = actions if actions is not None else {"hazards": [], "orders": []}
         if parsed is None:
-            return actions
+            return result
 
         if parsed.blocked_edge_id and parsed.blocked_edge_id in self.world.edges:
             res = self.inject_hazard(
                 HazardInjection(edge_id=parsed.blocked_edge_id, force_block=True, reason=f"AI field parse: {text[:80]}")
             )
-            actions["hazards"].append({"edge_id": parsed.blocked_edge_id, **res})
+            result["hazards"].append({"edge_id": parsed.blocked_edge_id, **res})
         if parsed.target_shelter_id in self.world.nodes and parsed.supply_type in {s.value for s in SupplyType}:
             qty = max(10, min(500, int(parsed.quantity or 80)))
             prio = parsed.priority if parsed.priority in {p.value for p in OrderPriority} else "high"
@@ -379,8 +388,18 @@ class SwarmCoordinator:
                     notes=f"AI NL dispatch: {text[:120]}",
                 )
             )
-            actions["orders"].append(order.id)
-        return actions
+            result["orders"].append(order.id)
+            result["needs_clarification"] = False
+        return result
+
+    async def process_natural_report_async(self, text: str) -> dict[str, Any]:
+        """Run deterministic extraction first; invoke Gemini/Groq structured JSON if novel phrasing wasn't matched."""
+        actions = self.process_natural_report(text)
+        if actions["hazards"] or actions["orders"]:
+            return actions
+
+        parsed = await extract_distress_with_ai(self.world, text)
+        return self.apply_ai_extraction(parsed, text, actions)
 
     def load_scenario(self, scenario: ScenarioType) -> None:
         self.world = create_initial_world(scenario=scenario)

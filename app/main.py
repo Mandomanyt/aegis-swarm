@@ -25,7 +25,7 @@ from app.models import (
 )
 from app.routing import find_safe_route
 from app.storage import StateStore
-from app.survival_bot import ask_survival_guide, generate_sitrep
+from app.survival_bot import ask_survival_guide, extract_distress_with_ai, generate_sitrep
 
 STATIC_DIR = Path(__file__).parent / "static"
 RATE_LIMITED_PATHS = {
@@ -127,10 +127,18 @@ app = FastAPI(
 )
 
 
+def _get_client_ip(request: Request) -> str:
+    if os.getenv("AEGIS_TRUST_PROXY", "").strip() == "1":
+        forwarded = request.headers.get("X-Forwarded-For", "").strip()
+        if forwarded:
+            return forwarded.split(",")[0].strip() or "unknown"
+    return request.client.host if request.client else "unknown"
+
+
 @app.middleware("http")
 async def security_and_rate_limit_middleware(request: Request, call_next):
     if request.method == "POST" and request.url.path in RATE_LIMITED_PATHS:
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _get_client_ip(request)
         if not runtime.rate_limiter.allow(client_ip):
             return JSONResponse(
                 status_code=429,
@@ -261,8 +269,18 @@ async def select_scenario(payload: ScenarioSelect) -> dict[str, Any]:
 
 @app.post("/api/report")
 async def submit_natural_report(payload: NaturalReportInput) -> dict[str, Any]:
+    world_snapshot = None
     async with runtime.lock:
-        actions = await runtime.coordinator.process_natural_report_async(payload.text)
+        actions = runtime.coordinator.process_natural_report(payload.text)
+        if not actions["hazards"] and not actions["orders"]:
+            world_snapshot = runtime.coordinator.world.model_copy(deep=True)
+        else:
+            runtime.persist(force=True)
+            return {"actions": actions, "state": runtime.snapshot()}
+
+    parsed = await extract_distress_with_ai(world_snapshot, payload.text)
+    async with runtime.lock:
+        actions = runtime.coordinator.apply_ai_extraction(parsed, payload.text, actions)
         runtime.persist(force=True)
         return {"actions": actions, "state": runtime.snapshot()}
 

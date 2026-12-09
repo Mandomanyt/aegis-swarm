@@ -52,7 +52,15 @@ class SupplierAgent:
                     continue
 
                 total_time = r_to_sup.eta_minutes + r_to_tgt.eta_minutes
-                score = total_time - (qty * 0.08)
+                # Preserve specialized amphibious/4x4 units for flooded corridors when a route is dry
+                uses_degraded = r_to_sup.uses_degraded or r_to_tgt.uses_degraded
+                reserve_penalty = 0.0
+                if not uses_degraded:
+                    if vehicle.capability == VehicleCapability.AMPHIBIOUS:
+                        reserve_penalty = 6.0
+                    elif vehicle.capability == VehicleCapability.OFFROAD_4X4:
+                        reserve_penalty = 2.0
+                score = total_time + reserve_penalty - (qty * 0.08)
                 if score < best_score:
                     best_score = score
                     best_tuple = (supplier.id, vehicle.id, r_to_sup, r_to_tgt, qty)

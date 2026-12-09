@@ -74,15 +74,15 @@ def create_initial_world(scenario: ScenarioType = ScenarioType.FLOOD) -> WorldSt
         )
 
     edges_list = [
-        edge("E-HUB-SUPN", "HUB-CENTRAL", "SUP-NORTH", speed=46, waypoints=[(16.5190, 80.6480)]),
-        edge("E-HUB-SUPW", "HUB-CENTRAL", "SUP-WEST", speed=54, waypoints=[(16.5310, 80.5850)]),
-        edge("E-HUB-RIV", "HUB-CENTRAL", "JCT-RIVER", speed=44, waypoints=[(16.5095, 80.6165)]),
-        edge("E-SUPN-HIGH", "SUP-NORTH", "JCT-HIGHPASS", speed=55, waypoints=[(16.5380, 80.6520)]),
-        edge("E-SUPN-RIV", "SUP-NORTH", "JCT-RIVER", speed=42, waypoints=[(16.5180, 80.6350)]),
-        edge("E-SUPW-SUPS", "SUP-WEST", "SUP-SOUTH", speed=52, waypoints=[(16.5020, 80.5410)]),
-        edge("E-SUPW-RIV", "SUP-WEST", "JCT-RIVER", speed=48, waypoints=[(16.5340, 80.5730)]),
-        edge("E-SUPS-RIV", "SUP-SOUTH", "JCT-RIVER", speed=46, waypoints=[(16.4720, 80.5830)]),
-        edge("E-SUPS-DELTA", "SUP-SOUTH", "SHL-DELTA", speed=45, waypoints=[(16.4560, 80.5850)]),
+        edge("E-HUB-SUPN", "HUB-CENTRAL", "SUP-NORTH", speed=46, waypoints=[(16.5150, 80.6420), (16.5215, 80.6565)]),
+        edge("E-HUB-SUPW", "HUB-CENTRAL", "SUP-WEST", speed=54, waypoints=[(16.5220, 80.6060), (16.5440, 80.5690)]),
+        edge("E-HUB-RIV", "HUB-CENTRAL", "JCT-RIVER", speed=44, waypoints=[(16.5105, 80.6195), (16.5075, 80.6110)]),
+        edge("E-SUPN-HIGH", "SUP-NORTH", "JCT-HIGHPASS", speed=55, waypoints=[(16.5345, 80.6590), (16.5415, 80.6455)]),
+        edge("E-SUPN-RIV", "SUP-NORTH", "JCT-RIVER", speed=42, waypoints=[(16.5210, 80.6440), (16.5125, 80.6215)]),
+        edge("E-SUPW-SUPS", "SUP-WEST", "SUP-SOUTH", speed=52, waypoints=[(16.5240, 80.5420), (16.4760, 80.5510)]),
+        edge("E-SUPW-RIV", "SUP-WEST", "JCT-RIVER", speed=48, waypoints=[(16.5430, 80.5630), (16.5210, 80.5870)]),
+        edge("E-SUPS-RIV", "SUP-SOUTH", "JCT-RIVER", speed=46, waypoints=[(16.4620, 80.5780), (16.4890, 80.5940)]),
+        edge("E-SUPS-DELTA", "SUP-SOUTH", "SHL-DELTA", speed=45, waypoints=[(16.4495, 80.5765), (16.4625, 80.5910)]),
         edge(
             "E-RIV-CROSS",
             "JCT-RIVER",
@@ -92,13 +92,13 @@ def create_initial_world(scenario: ScenarioType = ScenarioType.FLOOD) -> WorldSt
             hazard=0.42,
             all_weather=True,
             reason="Rising Krishna River water across Kanaka Durga Varadhi approach",
-            waypoints=[(16.4985, 80.6290)],
+            waypoints=[(16.4980, 80.6175), (16.4965, 80.6350)],
         ),
-        edge("E-HIGH-RIDGE", "JCT-HIGHPASS", "SHL-RIDGE", speed=58, waypoints=[(16.5410, 80.6690)]),
-        edge("E-HIGH-CROSS", "JCT-HIGHPASS", "JCT-CROSS", speed=52, waypoints=[(16.5230, 80.6470)]),
-        edge("E-RIDGE-BASIN", "SHL-RIDGE", "SHL-BASIN", speed=48, waypoints=[(16.5070, 80.6650)]),
-        edge("E-CROSS-BASIN", "JCT-CROSS", "SHL-BASIN", speed=42, waypoints=[(16.4945, 80.6410)]),
-        edge("E-CROSS-DELTA", "JCT-CROSS", "SHL-DELTA", speed=46, waypoints=[(16.4840, 80.6270)]),
+        edge("E-HIGH-RIDGE", "JCT-HIGHPASS", "SHL-RIDGE", speed=58, waypoints=[(16.5430, 80.6550), (16.5355, 80.6790)]),
+        edge("E-HIGH-CROSS", "JCT-HIGHPASS", "JCT-CROSS", speed=52, waypoints=[(16.5290, 80.6445), (16.5120, 80.6515)]),
+        edge("E-RIDGE-BASIN", "SHL-RIDGE", "SHL-BASIN", speed=48, waypoints=[(16.5105, 80.6745), (16.4975, 80.6515)]),
+        edge("E-CROSS-BASIN", "JCT-CROSS", "SHL-BASIN", speed=42, waypoints=[(16.4955, 80.6425), (16.4938, 80.6345)]),
+        edge("E-CROSS-DELTA", "JCT-CROSS", "SHL-DELTA", speed=46, waypoints=[(16.4895, 80.6380), (16.4810, 80.6210)]),
     ]
     edges = {e.id: e for e in edges_list}
 

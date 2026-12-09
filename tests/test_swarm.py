@@ -440,6 +440,46 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertEqual(data["state"]["orders"][order_id]["target_node"], "SHL-BASIN")
         self.assertEqual(data["state"]["orders"][order_id]["quantity"], 40)
 
+    def test_unknown_landmark_requests_clarification_instead_of_silent_delta(self) -> None:
+        swarm = SwarmCoordinator()
+        actions = swarm.process_natural_report("Urgent insulin needed at Vijayawada railway station")
+        self.assertEqual(actions["orders"], [])
+        self.assertTrue(actions["needs_clarification"])
+        self.assertTrue(any(m.intent == "CLARIFICATION_NEEDED" for m in swarm.world.messages))
+
+    def test_dry_route_prefers_standard_truck_over_amphibious_reserve(self) -> None:
+        swarm = SwarmCoordinator()
+        # Co-locate BRAVO-TRUCK (STANDARD) and HYDRA-AMPHIB (AMPHIBIOUS) at SUP-WEST on a dry route to SHL-RIDGE
+        swarm.world.vehicles["VEH-3"].current_node = "SUP-WEST"
+        swarm.world.vehicles["VEH-1"].status = swarm.world.vehicles["VEH-4"].status = (
+            swarm.world.vehicles["VEH-1"].status.__class__.EN_ROUTE_TO_TARGET
+        )
+        order = swarm.submit_order(
+            ReliefOrderCreate(target_node="SHL-RIDGE", supply_type=SupplyType.WATER, quantity=60)
+        )
+        self.assertEqual(len(order.legs), 1)
+        self.assertEqual(order.legs[0].vehicle_id, "VEH-2")
+
+    def test_sqlite_normalized_orders_table_and_trust_proxy_header(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = StateStore(Path(tmpdir) / "aegis_test.db")
+            swarm = SwarmCoordinator()
+            swarm.submit_order(
+                ReliefOrderCreate(target_node="SHL-BASIN", supply_type=SupplyType.MEDICAL, quantity=40)
+            )
+            store.save(swarm.world)
+            self.assertEqual(store.count_orders(), 1)
+            store.clear()
+            self.assertEqual(store.count_orders(), 0)
+
+        with patch.dict(os.environ, {"AEGIS_TRUST_PROXY": "1"}):
+            runtime.rate_limiter._hits.clear()
+            res = self.client.post(
+                "/api/sitrep",
+                headers={"X-Forwarded-For": "203.0.113.42"},
+            )
+            self.assertEqual(res.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

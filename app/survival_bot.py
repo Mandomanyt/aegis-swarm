@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -163,18 +164,22 @@ async def extract_distress_with_ai(world: WorldState, text: str) -> DistressExtr
         try:
             from google import genai  # type: ignore
 
-            client = genai.Client(api_key=gemini_key)
-            interaction = client.interactions.create(
-                model=GEMINI_MODEL,
-                input=prompt,
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": DistressExtraction.model_json_schema(),
-                },
-            )
-            if interaction.output_text:
-                return DistressExtraction.model_validate_json(interaction.output_text)
+            def _call_gemini_extract() -> str | None:
+                client = genai.Client(api_key=gemini_key)
+                interaction = client.interactions.create(
+                    model=GEMINI_MODEL,
+                    input=prompt,
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": DistressExtraction.model_json_schema(),
+                    },
+                )
+                return interaction.output_text
+
+            out_text = await asyncio.to_thread(_call_gemini_extract)
+            if out_text:
+                return DistressExtraction.model_validate_json(out_text)
         except Exception:
             pass
 
@@ -229,13 +234,17 @@ async def generate_sitrep(world: WorldState) -> dict[str, Any]:
         try:
             from google import genai  # type: ignore
 
-            client = genai.Client(api_key=gemini_key)
-            interaction = client.interactions.create(
-                model=GEMINI_MODEL,
-                input=f"Write a 2-sentence emergency logistics SITREP in plain text for:\n{snapshot}",
-            )
-            if interaction.output_text:
-                return {"briefing": interaction.output_text.strip(), "mode": "gemini-3.8-flash", "blocked": len(blocked_ids)}
+            def _call_gemini_sitrep() -> str | None:
+                client = genai.Client(api_key=gemini_key)
+                interaction = client.interactions.create(
+                    model=GEMINI_MODEL,
+                    input=f"Write a 2-sentence emergency logistics SITREP in plain text for:\n{snapshot}",
+                )
+                return interaction.output_text
+
+            out_text = await asyncio.to_thread(_call_gemini_sitrep)
+            if out_text:
+                return {"briefing": out_text.strip(), "mode": "gemini-3.8-flash", "blocked": len(blocked_ids)}
         except Exception:
             pass
 
