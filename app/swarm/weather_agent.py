@@ -1,10 +1,38 @@
 from __future__ import annotations
 
 import random
-from typing import Callable
+from typing import Any, Callable
+
+import httpx
 
 from app.models import HazardInjection, RoadStatus, WeatherZone, WorldState
 from app.seed import haversine_km
+
+
+async def fetch_vijayawada_weather() -> dict[str, Any]:
+    """Fetch live precipitation and wind speed for Vijayawada via Open-Meteo with deterministic fallback."""
+    url = (
+        "https://api.open-meteo.com/v1/forecast"
+        "?latitude=16.5062&longitude=80.6480&current=precipitation,rain,wind_speed_10m"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            current = resp.json().get("current") or {}
+            rain = float(current.get("rain") if current.get("rain") is not None else current.get("precipitation", 0.0))
+            wind = float(current.get("wind_speed_10m", 12.0))
+            return {
+                "source": "open-meteo-live",
+                "rainfall_mmh": round(max(0.0, min(150.0, rain)), 1),
+                "wind_kmh": round(max(0.0, min(200.0, wind)), 1),
+            }
+    except Exception:
+        return {
+            "source": "offline-deterministic",
+            "rainfall_mmh": 48.0,
+            "wind_kmh": 36.0,
+        }
 
 
 def point_to_segment_km(plat: float, plng: float, alat: float, alng: float, blat: float, blng: float) -> float:
@@ -161,3 +189,28 @@ class WeatherMonitorAgent:
                 f"{zone.name} updated: rain {zone.rainfall_mmh}mm/h, flood {zone.flood_depth_m}m.",
                 {"zone_id": zone.id, "severity": zone.severity},
             )
+
+    def sync_live_weather(
+        self,
+        world: WorldState,
+        rainfall_mmh: float,
+        wind_kmh: float,
+        source: str = "open-meteo-live",
+    ) -> list[str]:
+        """Apply live observed Vijayawada rainfall/wind to weather cells and re-evaluate road statuses."""
+        for zone in world.weather_zones.values():
+            zone.rainfall_mmh = round(max(0.0, min(150.0, rainfall_mmh)), 1)
+            zone.wind_kmh = round(max(0.0, min(200.0, wind_kmh)), 1)
+            derived_depth = round(min(2.2, zone.rainfall_mmh * 0.018), 2)
+            zone.flood_depth_m = max(0.0, derived_depth)
+            zone.severity = round(min(1.0, max(zone.rainfall_mmh / 120.0, zone.flood_depth_m / 1.5)), 2)
+
+        changed = self.evaluate(world, drift=False)
+        self._emit(
+            "WeatherMonitorAgent",
+            "CoordinatorAgent",
+            "LIVE_WEATHER_SYNC",
+            f"Telemetry ({source}): {rainfall_mmh:.1f}mm/h rain, {wind_kmh:.1f}km/h wind · {len(changed)} road update(s).",
+            {"source": source, "rainfall_mmh": rainfall_mmh, "wind_kmh": wind_kmh},
+        )
+        return changed

@@ -103,4 +103,5 @@ test("renderState renders orders, messages, and accessible status table with esc
   assert.ok(tableHtml.includes("Corridor &amp; Shelter Live Operational Status"));
   assert.ok(tableHtml.includes("&lt;b&gt;Flood&lt;/b&gt;"));
   assert.ok(tableHtml.includes("Krishnalanka Camp"));
+  assert.ok(tableHtml.includes("DELTA-VAN"));
 });

@@ -557,3 +557,7 @@ h2 { font-size: 0.92rem; font-weight: 700; color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
   .convoy-pulse { animation: none; }
 }
+.btn:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible, .tab-btn:focus-visible, .mode-btn:focus-visible, .quick-chip:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}

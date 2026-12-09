@@ -229,11 +229,16 @@ function renderAccessibleTable(state) {
     .filter((n) => n.kind === "shelter")
     .map((n) => `<tr><td>${escapeHtml(n.name)}</td><td>${Number(n.elevation_m)} m</td><td>${n.flood_prone ? "Flood-prone" : "High ground"}</td><td>Shelter</td></tr>`)
     .join("");
+  const fleetRows = Object.values(state.vehicles || {}).map((v) => {
+    const cargoText = Object.entries(v.cargo || {}).filter(([, q]) => q > 0).map(([k, q]) => `${q}x ${k}`).join(", ") || "Empty";
+    const locName = state.nodes[v.current_node]?.name || v.current_node;
+    return `<tr><td>${escapeHtml(v.callsign)} (${escapeHtml(v.capability)})</td><td>ETA ${Number(v.eta_minutes || 0).toFixed(0)}m</td><td>${escapeHtml(v.status)}</td><td>${escapeHtml(locName)} · ${escapeHtml(cargoText)}</td></tr>`;
+  }).join("");
   wrap.innerHTML = `
     <table class="a11y-table">
-      <caption>Corridor &amp; Shelter Live Operational Status</caption>
-      <thead><tr><th scope="col">Location / Corridor</th><th scope="col">Metric</th><th scope="col">Status / Risk</th><th scope="col">Notes</th></tr></thead>
-      <tbody>${roadRows}${shelterRows}</tbody>
+      <caption>Corridor &amp; Shelter Live Operational Status (With Fleet)</caption>
+      <thead><tr><th scope="col">Location / Unit</th><th scope="col">Metric</th><th scope="col">Status / Risk</th><th scope="col">Notes</th></tr></thead>
+      <tbody>${roadRows}${shelterRows}${fleetRows}</tbody>
     </table>`;
 }
 
@@ -705,6 +710,18 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (_) {}
   });
 
+  const liveWeatherBtn = document.getElementById("liveWeatherBtn");
+  if (liveWeatherBtn) {
+    liveWeatherBtn.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/weather/sync", "POST");
+        renderState(res.state);
+        const w = res.weather || {};
+        showBanner(`Live Vijayawada weather (${w.source}): ${w.rainfall_mmh}mm/h rain, ${w.wind_kmh}km/h wind.`);
+      } catch (_) {}
+    });
+  }
+
   document.getElementById("resetBtn").addEventListener("click", async () => {
     try {
       const res = await api("/api/reset", "POST");
@@ -744,7 +761,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await api("/api/report", "POST", { text: input.value.trim() });
       input.value = "";
       renderState(res.state);
-      showBanner("Field report analyzed and acted upon.");
+      if (res.actions && res.actions.needs_clarification) {
+        showBanner("Clarification needed: specify a recognized Vijayawada shelter (Enikepadu, Krishnalanka, or Tadepalli).", true);
+      } else {
+        showBanner("Field report analyzed and acted upon.");
+      }
     } catch (_) {}
   });
 

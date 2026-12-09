@@ -58,43 +58,47 @@ AegisSwarm solves this using an **Orchestrator–Worker Multi-Agent Architecture
                        │ - Mid-run reroute│
                        └────────┬─────────┘
                                 ▼
-             [Live SVG Command Map + Agent Swarm Feed]
+             [Live Vijayawada Leaflet Map + Accessible Status Table + Swarm Feed]
 ```
 
 ### Project Structure
 
 ```text
 aegis-swarm/
+├── .github/workflows/
+│   └── ci.yml           # Automated Python unittest + Node.js UI test workflow
 ├── app/
 │   ├── __init__.py
 │   ├── models.py        # Strict Pydantic v2 schemas & trust-boundary validators
 │   ├── seed.py          # Vijayawada & Krishna River GPS graph + 3 disaster scenarios
 │   ├── routing.py       # Deterministic Dijkstra safe-route, ETA & route explainability
 │   ├── agents.py        # Clean re-export of modular 5-agent swarm
-│   ├── swarm/           # Dedicated Weather, Supplier, Routing, Fleet & Coordinator agents
-│   ├── storage.py       # Zero-config SQLite snapshot persistence
-│   ├── survival_bot.py  # Context-aware Survival Guide bot (Groq LLM + offline fallback)
-│   ├── main.py          # FastAPI server, SSE /api/stream, rate limiter, strict CSP, REST API
+│   ├── swarm/           # Dedicated Weather (+ Open-Meteo sync), Supplier, Routing, Fleet & Coordinator agents
+│   ├── storage.py       # Zero-config SQLite WAL persistence (snapshots, orders, agent_messages)
+│   ├── survival_bot.py  # Gemini 3.8 Flash + Groq LLM + offline fallback for Survival Guide, NLU & Sitrep
+│   ├── main.py          # FastAPI server, SSE /api/stream, /healthz, rate limiter, strict CSP, REST API
 │   └── static/
 │       ├── vendor/      # Locally bundled Leaflet 1.9.4 JS & CSS (zero external script CDNs)
 │       ├── index.html   # Light-Theme App-Shell tactical UI
-│       ├── styles.css   # High-contrast light theme & responsive layout
+│       ├── styles.css   # High-contrast light theme, focus-visible rings & responsive layout
 │       └── app.js       # Interactive Leaflet Vijayawada map, popups, SSE & Help Bot
 ├── tests/
-│   ├── test_swarm.py    # 20 Python unit, API, security, SSE, SQLite WAL, Gemini/Groq & rate-limit tests
+│   ├── test_swarm.py    # 24 Python unit, API, live-weather, security, SSE, SQLite WAL, Gemini/Groq & rate-limit tests
 │   └── test_ui.mjs      # Node.js native test suite executing app.js DOM rendering & XSS escaping
-├── .env.example         # Optional GROQ_API_KEY template (secrets stay out of git)
+├── .env.example         # Optional env vars template (GEMINI_API_KEY, GROQ_API_KEY, AEGIS_API_KEY)
 ├── requirements.txt
 └── README.md
 ```
 
 ### Key API Endpoints
 * `GET /` — Light-Theme Vijayawada Leaflet Command App
+* `GET /api/health` / `GET /healthz` — Service readiness, tick counter, scenario, and persisted order count
 * `GET /api/stream` — Real-time Server-Sent Events (SSE) world-state stream
 * `GET /api/state` — Full synchronized world state, fleet GPS positions, orders, and agent logs
 * `POST /api/scenario` — Switch between `flood`, `cyclone`, and `earthquake` disaster scenarios
+* `POST /api/weather/sync` — Sync live Vijayawada rainfall and wind via Open-Meteo (with deterministic fallback)
 * `POST /api/orders` — Dispatch a structured relief order with AI route explanation
-* `POST /api/report` — Submit a free-text field distress report (deterministic + Gemini/Groq fallback)
+* `POST /api/report` — Submit a free-text field distress report (deterministic + non-blocking Gemini/Groq fallback; requests clarification on unknown landmarks)
 * `POST /api/sitrep` — Generate a live tactical AI situation briefing
 * `POST /api/survival-guide` — Query the live-telemetry Survival Guide Help Desk bot
 * `POST /api/hazards` — Inject a road block, road clearance, or storm surge (triggers immediate rerouting)
@@ -122,8 +126,8 @@ node --test tests/test_ui.mjs
 
 ## 4. Assumptions Made
 
-1. **Real Regional Coordinates with Simulated Live Telemetry**: Geospatial nodes (`lat`, `lng`) and Haversine road distances (`distance_km`) represent the real Vijayawada & Krishna River basin corridor (`Prakasam Barrage`, `Benz Circle`, `Krishnalanka`, `Tadepalli`, `Gunadala`, `Ibrahimpatnam`, `Mangalagiri`), while vehicle movement and storm intensity evolve across discrete `4-minute` telemetry ticks for reproducible offline testing.
-2. **Single-Process Concurrency with Local SQLite Persistence**: Operational state is synchronized via `asyncio.Lock` and persisted locally via stdlib `sqlite3` (`aegis_swarm.db`, gitignored) so missions survive restarts with zero external database setup.
-3. **Deterministic Field Report NLU**: `process_natural_report()` uses deterministic keyword/landmark matching (tagged with a `shortcut:` ceiling) so field dispatch parsing works reliably with zero external API keys; an optional LLM structured-output adapter can extend it for multilingual text.
-4. **Vehicle Capability & Fuel Rules**: Fleet vehicles are categorized into `standard`, `offroad_4x4`, and `amphibious`, consume `0.8%` fuel per active tick, and replenish `5.0%` fuel per tick while `IDLE` at depots/hubs.
-5. **Strict-CSP Self-Hosted Frontend**: Leaflet (`1.9.4`) JS and CSS are bundled locally under `app/static/vendor/` so no third-party scripts or `'unsafe-inline'` directives are required; only Carto/OSM map tiles load via `img-src`.
+1. **Real Regional Coordinates with Live & Simulated Telemetry**: Geospatial nodes (`lat`, `lng`), curved dual-waypoint corridors, and Haversine distances represent Vijayawada & the Krishna River basin (`Prakasam Barrage`, `Benz Circle`, `Krishnalanka`, `Tadepalli`, `Gunadala`, `Ibrahimpatnam`, `Mangalagiri`), with both deterministic 4-minute ticks and optional live Open-Meteo rainfall/wind ingestion (`/api/weather/sync`).
+2. **Single-Process Concurrency with SQLite WAL Persistence**: World state is protected by `asyncio.Lock` (released during external LLM/weather I/O) and stored in stdlib `sqlite3` WAL mode (`snapshots`, normalized `orders`, and `agent_messages` tables inside gitignored `aegis_swarm.db`).
+3. **Hybrid Deterministic + AI Field Report NLU**: `process_natural_report()` runs deterministic keyword/landmark matching first (never silently defaulting unknown landmarks—emitting `CLARIFICATION_NEEDED`), with non-blocking `Gemini 3.8 Flash` (`google.genai`) and `Groq` fallback.
+4. **Vehicle Capability & Reserve Policy**: Fleet units (`standard`, `offroad_4x4`, `amphibious`) consume `0.8%` fuel per active tick, recharge `5.0%` while `IDLE`, and preserve specialized `amphibious`/`offroad_4x4` units for flooded corridors when `standard` trucks can run dry routes.
+5. **Strict-CSP Self-Hosted Frontend**: Leaflet (`1.9.4`) JS and CSS are bundled locally under `app/static/vendor/` so no third-party scripts or `'unsafe-inline'` directives are required; only Esri World Street Map tiles load via `img-src`.

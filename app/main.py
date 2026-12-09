@@ -26,6 +26,7 @@ from app.models import (
 from app.routing import find_safe_route
 from app.storage import StateStore
 from app.survival_bot import ask_survival_guide, extract_distress_with_ai, generate_sitrep
+from app.swarm.weather_agent import fetch_vijayawada_weather
 
 STATIC_DIR = Path(__file__).parent / "static"
 RATE_LIMITED_PATHS = {
@@ -34,6 +35,7 @@ RATE_LIMITED_PATHS = {
     "/api/report",
     "/api/survival-guide",
     "/api/sitrep",
+    "/api/weather/sync",
     "/api/scenario",
     "/api/reset",
 }
@@ -122,7 +124,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="AegisSwarm — Vijayawada Emergency Response & Logistics Swarm",
-    version="2.1.0",
+    version="2.3.0",
     lifespan=lifespan,
 )
 
@@ -168,12 +170,15 @@ async def dashboard() -> FileResponse:
 
 
 @app.get("/api/health")
+@app.get("/healthz")
 async def health() -> dict[str, Any]:
     return {
         "status": "ok",
+        "version": app.version,
         "auto_monitor": runtime.auto_monitor,
         "tick": runtime.coordinator.world.metrics.tick,
         "scenario": runtime.coordinator.world.scenario.value,
+        "orders_persisted": runtime.store.count_orders(),
     }
 
 
@@ -298,6 +303,19 @@ async def create_sitrep() -> dict[str, Any]:
     async with runtime.lock:
         world_snapshot = runtime.coordinator.world.model_copy(deep=True)
     return await generate_sitrep(world_snapshot)
+
+
+@app.post("/api/weather/sync")
+async def sync_live_weather_endpoint() -> dict[str, Any]:
+    weather_data = await fetch_vijayawada_weather()
+    async with runtime.lock:
+        updates = runtime.coordinator.apply_live_weather(
+            rainfall_mmh=weather_data["rainfall_mmh"],
+            wind_kmh=weather_data["wind_kmh"],
+            source=weather_data["source"],
+        )
+        runtime.persist(force=True)
+        return {"weather": weather_data, **updates, "state": runtime.snapshot()}
 
 
 @app.get("/api/route-preview")

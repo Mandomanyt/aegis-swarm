@@ -200,6 +200,19 @@ class SwarmCoordinator:
                 f"Order queued ({order.status.value}): waiting for available vehicle or safe corridor.",
             )
 
+    def apply_live_weather(
+        self,
+        rainfall_mmh: float,
+        wind_kmh: float,
+        source: str = "open-meteo-live",
+    ) -> dict[str, Any]:
+        """Inject live meteorological telemetry and trigger reroutes/dispatches."""
+        changed = self.weather_agent.sync_live_weather(self.world, rainfall_mmh, wind_kmh, source=source)
+        reroutes = self.routing_agent.reroute_affected(self.world)
+        dispatched = self._retry_pending_orders()
+        self._recompute_metrics()
+        return {"changed_edges": changed, "reroutes": reroutes, "dispatched": dispatched}
+
     def step(self, drift_weather: bool = True) -> dict[str, Any]:
         self.world.metrics.tick += 1
         changed_edges = self.weather_agent.evaluate(self.world, drift=drift_weather)

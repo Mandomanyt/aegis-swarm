@@ -480,6 +480,26 @@ class TestApiEndpoints(unittest.TestCase):
             )
             self.assertEqual(res.status_code, 200)
 
+    def test_live_weather_sync_and_healthz(self) -> None:
+        health = self.client.get("/healthz")
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.json()["version"], "2.3.0")
+        self.assertIn("orders_persisted", health.json())
+
+        fake_resp = MagicMock()
+        fake_resp.raise_for_status.return_value = None
+        fake_resp.json.return_value = {"current": {"rain": 72.5, "wind_speed_10m": 54.0}}
+        fake_client = AsyncMock()
+        fake_client.__aenter__.return_value.get = AsyncMock(return_value=fake_resp)
+
+        with patch("app.swarm.weather_agent.httpx.AsyncClient", return_value=fake_client):
+            sync_res = self.client.post("/api/weather/sync")
+        self.assertEqual(sync_res.status_code, 200)
+        data = sync_res.json()
+        self.assertEqual(data["weather"]["source"], "open-meteo-live")
+        self.assertEqual(data["weather"]["rainfall_mmh"], 72.5)
+        self.assertGreaterEqual(data["state"]["weather_zones"]["WZ-RIVER"]["flood_depth_m"], 1.2)
+
 
 if __name__ == "__main__":
     unittest.main()
