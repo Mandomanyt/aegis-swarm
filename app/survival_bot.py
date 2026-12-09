@@ -1,19 +1,24 @@
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import Path
+from typing import Any
 
 import httpx
+from pydantic import BaseModel
 
 from app.models import RoadStatus, SurvivalGuideResponse, WorldState
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODELS = ("openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+GEMINI_MODEL = "gemini-3.8-flash"
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 
-def _get_groq_api_key() -> str:
-    key = os.getenv("GROQ_API_KEY", "").strip()
+def _get_env_key(var_name: str) -> str:
+    key = os.getenv(var_name, "").strip()
     if key:
         return key
     if ENV_PATH.is_file():
@@ -21,9 +26,25 @@ def _get_groq_api_key() -> str:
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
-                if k.strip() == "GROQ_API_KEY":
+                if k.strip() == var_name:
                     return v.strip().strip('"').strip("'")
     return ""
+
+
+def _get_groq_api_key() -> str:
+    return _get_env_key("GROQ_API_KEY")
+
+
+def _get_gemini_api_key() -> str:
+    return _get_env_key("GEMINI_API_KEY")
+
+
+class DistressExtraction(BaseModel):
+    blocked_edge_id: str | None = None
+    target_shelter_id: str | None = None
+    supply_type: str | None = None
+    quantity: int | None = None
+    priority: str = "high"
 
 
 def _build_region_snapshot(world: WorldState) -> tuple[str, list[str], list[str]]:
@@ -47,6 +68,8 @@ def _build_region_snapshot(world: WorldState) -> tuple[str, list[str], list[str]
         for z in world.weather_zones.values()
     ]
     snapshot = (
+        f"Scenario: {world.scenario.value} | Active Orders: {world.metrics.active_orders} | "
+        f"Delivered: {world.metrics.delivered_orders} | Reroutes: {world.metrics.reroutes_performed}.\n"
         f"Blocked Roads: {'; '.join(blocked) or 'None'}.\n"
         f"Degraded (4x4/Amphibious) Roads: {'; '.join(degraded) or 'None'}.\n"
         f"Shelters: {'; '.join(shelters)}.\n"
@@ -75,7 +98,7 @@ def _deterministic_survival_reply(question: str, world: WorldState, blocked_ids:
     if any(w in q for w in ("water", "drink", "boil", "purify", "hydration")):
         return (
             f"Boil water for at least 1 full minute (or use unscented chlorine bleach: 2 drops per liter, wait 30 min). "
-            f"Never drink floodwater. {avoid_line} Request clean water deliveries to {high_ground} via Quick Dispatch."
+            f"Never drink floodwater. {avoid_line} Request clean water deliveries to {high_ground}."
         )
     if any(w in q for w in ("medical", "first aid", "injury", "bleed", "triage", "fever")):
         return (
@@ -93,47 +116,101 @@ def _deterministic_survival_reply(question: str, world: WorldState, blocked_ids:
     )
 
 
+async def _call_groq_text(system_prompt: str, user_prompt: str, max_tokens: int = 600) -> str | None:
+    api_key = _get_groq_api_key()
+    if not api_key:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            for model_id in GROQ_MODELS:
+                resp = await client.post(
+                    GROQ_API_URL,
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json={
+                        "model": model_id,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": max_tokens,
+                    },
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    content = data.get("choices", [{}])[0].get("message", {}).get("content", "").replace("**", "").strip()
+                    if content:
+                        return content
+    except (httpx.HTTPError, KeyError, ValueError):
+        pass
+    return None
+
+
+async def extract_distress_with_ai(world: WorldState, text: str) -> DistressExtraction | None:
+    """Extract structured distress actions via Gemini (google.genai) or Groq fallback when API keys exist."""
+    shelters = ", ".join(f"{n.id}={n.name}" for n in world.nodes.values() if n.kind == "shelter")
+    edges = ", ".join(
+        f"{e.id}={world.nodes[e.from_node].name}<->{world.nodes[e.to_node].name}" for e in world.edges.values()
+    )
+    prompt = (
+        "Extract emergency actions as strict JSON matching the schema. "
+        f"Valid supply_type: water, medical, food, shelter, power, or null. "
+        f"Shelters: {shelters}. Roads: {edges}. Message: {text}"
+    )
+
+    gemini_key = _get_gemini_api_key()
+    if gemini_key:
+        try:
+            from google import genai  # type: ignore
+
+            client = genai.Client(api_key=gemini_key)
+            interaction = client.interactions.create(
+                model=GEMINI_MODEL,
+                input=prompt,
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": DistressExtraction.model_json_schema(),
+                },
+            )
+            if interaction.output_text:
+                return DistressExtraction.model_validate_json(interaction.output_text)
+        except Exception:
+            pass
+
+    raw = await _call_groq_text(
+        "Return strict JSON only matching {blocked_edge_id, target_shelter_id, supply_type, quantity, priority}.",
+        prompt,
+        max_tokens=250,
+    )
+    if raw:
+        match = re.search(r"\{[\s\S]*\}", raw)
+        if match:
+            try:
+                return DistressExtraction.model_validate(json.loads(match.group(0)))
+            except (ValueError, TypeError):
+                pass
+    return None
+
+
 async def ask_survival_guide(world: WorldState, question: str) -> SurvivalGuideResponse:
     """Answer citizen/responder survival questions grounded in live regional telemetry."""
     snapshot, blocked_ids, safe_shelters = _build_region_snapshot(world)
-    api_key = _get_groq_api_key()
-
-    if api_key:
-        system_prompt = (
-            "You are AegisSwarm Survival Guide, a calm, empathetic emergency response & civilian safety assistant. "
-            "Give practical, actionable survival advice grounded in the LIVE REGION TELEMETRY below. "
-            "Use plain human place names (never internal codes like SHL-RIDGE or E-HUB-RIV). "
-            "Keep answers under 85 words in clean plain text (no markdown **bold** asterisks), concise bullets or 3 short sentences.\n\n"
-            f"LIVE REGION TELEMETRY:\n{snapshot}"
+    system_prompt = (
+        "You are AegisSwarm Survival Guide, a calm, empathetic emergency response & civilian safety assistant. "
+        "Give practical, actionable survival advice grounded in the LIVE REGION TELEMETRY below. "
+        "Use plain human place names (never internal codes like SHL-RIDGE or E-HUB-RIV). "
+        "Keep answers under 85 words in clean plain text (no markdown **bold** asterisks), concise bullets or 3 short sentences.\n\n"
+        f"LIVE REGION TELEMETRY:\n{snapshot}"
+    )
+    llm_reply = await _call_groq_text(system_prompt, question, max_tokens=600)
+    if llm_reply:
+        return SurvivalGuideResponse(
+            answer=llm_reply,
+            mode="groq-llm",
+            blocked_roads=blocked_ids,
+            safe_shelters=safe_shelters,
         )
-        try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                for model_id in GROQ_MODELS:
-                    resp = await client.post(
-                        GROQ_API_URL,
-                        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                        json={
-                            "model": model_id,
-                            "messages": [
-                                {"role": "system", "content": system_prompt},
-                                {"role": "user", "content": question},
-                            ],
-                            "temperature": 0.2,
-                            "max_tokens": 600,
-                        },
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        content = data.get("choices", [{}])[0].get("message", {}).get("content", "").replace("**", "").strip()
-                        if content:
-                            return SurvivalGuideResponse(
-                                answer=content,
-                                mode="groq-llm",
-                                blocked_roads=blocked_ids,
-                                safe_shelters=safe_shelters,
-                            )
-        except (httpx.HTTPError, KeyError, ValueError):
-            pass
 
     fallback = _deterministic_survival_reply(question, world, blocked_ids, safe_shelters)
     return SurvivalGuideResponse(
@@ -142,3 +219,38 @@ async def ask_survival_guide(world: WorldState, question: str) -> SurvivalGuideR
         blocked_roads=blocked_ids,
         safe_shelters=safe_shelters,
     )
+
+
+async def generate_sitrep(world: WorldState) -> dict[str, Any]:
+    """Generate a concise operational situation report (Gemini/Groq when configured, deterministic offline fallback)."""
+    snapshot, blocked_ids, safe_shelters = _build_region_snapshot(world)
+    gemini_key = _get_gemini_api_key()
+    if gemini_key:
+        try:
+            from google import genai  # type: ignore
+
+            client = genai.Client(api_key=gemini_key)
+            interaction = client.interactions.create(
+                model=GEMINI_MODEL,
+                input=f"Write a 2-sentence emergency logistics SITREP in plain text for:\n{snapshot}",
+            )
+            if interaction.output_text:
+                return {"briefing": interaction.output_text.strip(), "mode": "gemini-3.8-flash", "blocked": len(blocked_ids)}
+        except Exception:
+            pass
+
+    groq_sitrep = await _call_groq_text(
+        "Write a crisp 2-sentence emergency logistics situation report in plain text using human place names only.",
+        snapshot,
+        max_tokens=180,
+    )
+    if groq_sitrep:
+        return {"briefing": groq_sitrep, "mode": "groq-llm", "blocked": len(blocked_ids)}
+
+    m = world.metrics
+    briefing = (
+        f"Scenario {world.scenario.value}: {m.active_orders} active and {m.delivered_orders} delivered orders, "
+        f"{m.blocked_roads} closed and {m.degraded_roads} degraded corridors, {m.reroutes_performed} dynamic detours. "
+        f"Safe high-ground staging: {', '.join(safe_shelters)}."
+    )
+    return {"briefing": briefing, "mode": "offline-deterministic", "blocked": len(blocked_ids)}

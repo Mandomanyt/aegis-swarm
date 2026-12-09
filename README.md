@@ -26,8 +26,8 @@ AegisSwarm solves this using an **Orchestrator–Worker Multi-Agent Architecture
 
 2. **Design Philosophy**:
    - **Deterministic Reliability + Real-Time Sync**: Arithmetic, stock conservation, and pathfinding run deterministically in Python (`heapq` + Pydantic v2), persisted locally with zero-config `sqlite3` (`app/storage.py`) and pushed live over Server-Sent Events (`/api/stream`).
-   - **Telemetry-Grounded Survival Guide Bot** (`app/survival_bot.py`): Answers civilian and responder evacuation/first-aid/water-safety questions in plain human place names grounded in live blocked roads and high-ground shelters. Uses Groq (`GROQ_API_KEY` via `.env`, never hardcoded) when configured and falls back seamlessly to a deterministic offline safety engine when no key is set.
-   - **Security & Accessibility by Design**: Locally vendored `leaflet.js`/`leaflet.css` with strict CSP (`script-src 'self'; style-src 'self'`, zero `'unsafe-inline'`), DOM HTML escaping (`escapeHtml`), Pydantic trust-boundary bounds, high-contrast light cartographic UI, ARIA tabs/live regions, and interactive map popups.
+   - **Telemetry-Grounded Survival Guide & AI Sitrep** (`app/survival_bot.py`): Answers civilian and responder evacuation/first-aid/water-safety questions and generates live tactical situation briefings (`POST /api/sitrep`) grounded in live blocked roads and high-ground shelters. Uses **Gemini (`gemini-3.8-flash` via `google.genai`)** or **Groq (`GROQ_API_KEY` via `.env`, never hardcoded)** when configured, and falls back seamlessly to a deterministic offline engine when no key is set.
+   - **Security & Accessibility by Design**: Locally vendored `leaflet.js`/`leaflet.css` with strict CSP (`script-src 'self'; style-src 'self'`, zero `'unsafe-inline'`), sliding-window rate limiting (`429`), optional `AEGIS_API_KEY` operator auth, DOM HTML escaping (`escapeHtml`), high-contrast light cartographic UI, collapsible Accessible Corridor & Shelter Status Table, ARIA tabs/live regions, and interactive map popups.
 
 ---
 
@@ -81,7 +81,8 @@ aegis-swarm/
 │       ├── styles.css   # High-contrast light theme & responsive layout
 │       └── app.js       # Interactive Leaflet Vijayawada map, popups, SSE & Help Bot
 ├── tests/
-│   └── test_swarm.py    # 18 unit, integration, security, SSE, SQLite, Groq NLU & rate-limit tests
+│   ├── test_swarm.py    # 20 Python unit, API, security, SSE, SQLite WAL, Gemini/Groq & rate-limit tests
+│   └── test_ui.mjs      # Node.js native test suite executing app.js DOM rendering & XSS escaping
 ├── .env.example         # Optional GROQ_API_KEY template (secrets stay out of git)
 ├── requirements.txt
 └── README.md
@@ -93,7 +94,8 @@ aegis-swarm/
 * `GET /api/state` — Full synchronized world state, fleet GPS positions, orders, and agent logs
 * `POST /api/scenario` — Switch between `flood`, `cyclone`, and `earthquake` disaster scenarios
 * `POST /api/orders` — Dispatch a structured relief order with AI route explanation
-* `POST /api/report` — Submit a free-text field distress report for NLU parsing and dispatch
+* `POST /api/report` — Submit a free-text field distress report (deterministic + Gemini/Groq fallback)
+* `POST /api/sitrep` — Generate a live tactical AI situation briefing
 * `POST /api/survival-guide` — Query the live-telemetry Survival Guide Help Desk bot
 * `POST /api/hazards` — Inject a road block, road clearance, or storm surge (triggers immediate rerouting)
 * `POST /api/step` / `POST /api/monitor/toggle` — Step simulation manually or toggle background monitoring
@@ -103,16 +105,17 @@ aegis-swarm/
 
 ```bash
 pip install -r requirements.txt
-# Optional: copy .env.example to .env and add GROQ_API_KEY for LLM-powered Survival Guide replies
+# Optional: copy .env.example to .env and add GROQ_API_KEY / GEMINI_API_KEY for LLM replies
 uvicorn app.main:app --reload --port 8080
 ```
 
 Open `http://127.0.0.1:8080` in your browser.
 
-Run the automated test suite:
+Run both automated test suites:
 
 ```bash
 python -m unittest discover -s tests -v
+node --test tests/test_ui.mjs
 ```
 
 ---

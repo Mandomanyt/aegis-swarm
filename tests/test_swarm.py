@@ -289,9 +289,12 @@ class TestApiEndpoints(unittest.TestCase):
 
     def test_water_rising_hazard_does_not_create_false_water_order(self) -> None:
         swarm = SwarmCoordinator()
-        actions = swarm.process_natural_report("Riverbend bridge flooded! Water rising fast")
+        actions = swarm.process_natural_report("Urgent flood water rising fast near Riverbend bridge!")
         self.assertEqual(len(actions["hazards"]), 1)
         self.assertEqual(len(actions["orders"]), 0)
+
+        power_out = swarm.process_natural_report("Power line down near Prakasam, urgent repair")
+        self.assertEqual(len(power_out["orders"]), 0)
 
     def test_survival_guide_offline_fallback_and_validation(self) -> None:
         self.client.post("/api/hazards", json={"edge_id": "E-RIV-CROSS", "force_block": True})
@@ -382,8 +385,9 @@ class TestApiEndpoints(unittest.TestCase):
         fake_client = AsyncMock()
         fake_client.__aenter__.return_value.post = AsyncMock(return_value=fake_resp)
 
-        with patch("app.swarm.coordinator._get_groq_api_key", return_value="test_key"), \
-             patch("app.swarm.coordinator.httpx.AsyncClient", return_value=fake_client):
+        with patch("app.survival_bot._get_gemini_api_key", return_value=""), \
+             patch("app.survival_bot._get_groq_api_key", return_value="test_key"), \
+             patch("app.survival_bot.httpx.AsyncClient", return_value=fake_client):
             res = self.client.post(
                 "/api/report",
                 json={"text": "Severe gale damaged overpass link; dispatch backup electricity"},
@@ -395,6 +399,46 @@ class TestApiEndpoints(unittest.TestCase):
         order_id = data["actions"]["orders"][0]
         self.assertEqual(data["state"]["orders"][order_id]["supply_type"], "power")
         self.assertEqual(data["state"]["orders"][order_id]["quantity"], 25)
+
+    def test_sitrep_and_operator_key_on_hazards(self) -> None:
+        with patch("app.survival_bot._get_gemini_api_key", return_value=""), \
+             patch("app.survival_bot._get_groq_api_key", return_value=""):
+            sitrep = self.client.post("/api/sitrep")
+        self.assertEqual(sitrep.status_code, 200)
+        self.assertEqual(sitrep.json()["mode"], "offline-deterministic")
+        self.assertIn("active", sitrep.json()["briefing"])
+
+        with patch.dict(os.environ, {"AEGIS_API_KEY": "op-secret-99"}):
+            blocked_res = self.client.post("/api/hazards", json={"edge_id": "E-RIV-CROSS", "force_block": True})
+            ok_res = self.client.post(
+                "/api/hazards",
+                headers={"X-Operator-Key": "op-secret-99"},
+                json={"edge_id": "E-RIV-CROSS", "force_block": True},
+            )
+            self.assertEqual(blocked_res.status_code, 403)
+            self.assertEqual(ok_res.status_code, 200)
+
+    def test_google_genai_structured_nlu_hook(self) -> None:
+        fake_interaction = MagicMock()
+        fake_interaction.output_text = (
+            '{"blocked_edge_id": "E-HIGH-CROSS", "target_shelter_id": "SHL-BASIN", '
+            '"supply_type": "medical", "quantity": 40, "priority": "critical"}'
+        )
+        fake_client = MagicMock()
+        fake_client.interactions.create.return_value = fake_interaction
+
+        with patch("app.survival_bot._get_gemini_api_key", return_value="gem-test-key"), \
+             patch("google.genai.Client", return_value=fake_client):
+            res = self.client.post(
+                "/api/report",
+                json={"text": "Span damaged along highway corridor; clinic requesting trauma bandages"},
+            )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["actions"]["hazards"][0]["edge_id"], "E-HIGH-CROSS")
+        order_id = data["actions"]["orders"][0]
+        self.assertEqual(data["state"]["orders"][order_id]["target_node"], "SHL-BASIN")
+        self.assertEqual(data["state"]["orders"][order_id]["quantity"], 40)
 
 
 if __name__ == "__main__":

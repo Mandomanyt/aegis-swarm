@@ -284,8 +284,25 @@ h2 { font-size: 0.92rem; font-weight: 700; color: var(--text); }
   font-size: 0.81rem;
   color: #1e3a8a;
 }
-.sit-body { display: flex; flex-direction: column; gap: 3px; }
+.sit-body { display: flex; flex-direction: column; gap: 3px; flex: 1; }
 .explain-line { font-size: 0.75rem; color: #0369a1; font-weight: 600; }
+
+.a11y-table-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  padding: 6px 10px;
+  font-size: 0.77rem;
+}
+.a11y-table-box summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--muted);
+}
+.a11y-table-wrap { margin-top: 8px; overflow-x: auto; max-height: 200px; overflow-y: auto; }
+.a11y-table { width: 100%; border-collapse: collapse; font-size: 0.75rem; text-align: left; }
+.a11y-table th, .a11y-table td { padding: 5px 7px; border-bottom: 1px solid var(--border); }
+.a11y-table th { color: var(--muted); font-weight: 700; text-transform: uppercase; font-size: 0.69rem; }
 .sit-tag {
   font-size: 0.68rem;
   font-weight: 800;

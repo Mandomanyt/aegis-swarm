@@ -208,12 +208,33 @@ function renderState(state) {
   }
 
   renderLeafletMap(state);
+  renderAccessibleTable(state);
   renderAgentCards(state);
   renderMessages(state);
   renderOrders(state);
   renderFleet(state);
   renderSuppliers(state);
   renderRoads(state);
+}
+
+function renderAccessibleTable(state) {
+  const wrap = document.getElementById("a11yStatusTable");
+  if (!wrap) return;
+  const roadRows = Object.values(state.edges).map((e) => {
+    const aName = state.nodes[e.from_node]?.name || e.from_node;
+    const bName = state.nodes[e.to_node]?.name || e.to_node;
+    return `<tr><td>${escapeHtml(aName)} ↔ ${escapeHtml(bName)}</td><td>${Number(e.distance_km)} km</td><td><span class="pill ${pillClass(e.status)}">${escapeHtml(e.status)}</span></td><td>${escapeHtml(e.reason || "Normal traffic")}</td></tr>`;
+  }).join("");
+  const shelterRows = Object.values(state.nodes)
+    .filter((n) => n.kind === "shelter")
+    .map((n) => `<tr><td>${escapeHtml(n.name)}</td><td>${Number(n.elevation_m)} m</td><td>${n.flood_prone ? "Flood-prone" : "High ground"}</td><td>Shelter</td></tr>`)
+    .join("");
+  wrap.innerHTML = `
+    <table class="a11y-table">
+      <caption>Corridor &amp; Shelter Live Operational Status</caption>
+      <thead><tr><th scope="col">Location / Corridor</th><th scope="col">Metric</th><th scope="col">Status / Risk</th><th scope="col">Notes</th></tr></thead>
+      <tbody>${roadRows}${shelterRows}</tbody>
+    </table>`;
 }
 
 function edgeCoordinates(state, edge, reverse = false) {
@@ -760,6 +781,26 @@ document.addEventListener("DOMContentLoaded", () => {
     askSurvivalGuide(q);
   });
 
+  const sitrepBtn = document.getElementById("sitrepBtn");
+  if (sitrepBtn) {
+    sitrepBtn.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/sitrep", "POST");
+        showBanner(`AI Sitrep (${res.mode}): ${res.briefing}`);
+      } catch (_) {}
+    });
+  }
+
   refresh();
   startEventStream();
 });
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    escapeHtml,
+    showBanner,
+    buildSituationText,
+    renderState,
+    renderAccessibleTable,
+  };
+}

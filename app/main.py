@@ -25,7 +25,7 @@ from app.models import (
 )
 from app.routing import find_safe_route
 from app.storage import StateStore
-from app.survival_bot import ask_survival_guide
+from app.survival_bot import ask_survival_guide, generate_sitrep
 
 STATIC_DIR = Path(__file__).parent / "static"
 RATE_LIMITED_PATHS = {
@@ -33,6 +33,7 @@ RATE_LIMITED_PATHS = {
     "/api/hazards",
     "/api/report",
     "/api/survival-guide",
+    "/api/sitrep",
     "/api/scenario",
     "/api/reset",
 }
@@ -229,8 +230,18 @@ async def create_order(req: ReliefOrderCreate) -> dict[str, Any]:
         return {"order": order.model_dump(mode="json"), "state": runtime.snapshot()}
 
 
+def _verify_operator_key(request: Request) -> None:
+    expected = os.getenv("AEGIS_API_KEY", "").strip() or os.getenv("AEGIS_ADMIN_TOKEN", "").strip()
+    if not expected:
+        return
+    provided = request.headers.get("X-Operator-Key") or request.headers.get("X-Admin-Token") or ""
+    if not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=403, detail="Invalid or missing operator key")
+
+
 @app.post("/api/hazards")
-async def inject_hazard(payload: HazardInjection) -> dict[str, Any]:
+async def inject_hazard(payload: HazardInjection, request: Request) -> dict[str, Any]:
+    _verify_operator_key(request)
     async with runtime.lock:
         try:
             res = runtime.coordinator.inject_hazard(payload)
@@ -264,6 +275,13 @@ async def query_survival_guide(payload: SurvivalGuideQuery) -> dict[str, Any]:
     return res.model_dump(mode="json")
 
 
+@app.post("/api/sitrep")
+async def create_sitrep() -> dict[str, Any]:
+    async with runtime.lock:
+        world_snapshot = runtime.coordinator.world.model_copy(deep=True)
+    return await generate_sitrep(world_snapshot)
+
+
 @app.get("/api/route-preview")
 async def preview_route(
     from_node: str,
@@ -284,11 +302,7 @@ async def preview_route(
 
 @app.post("/api/reset")
 async def reset_world(request: Request) -> dict[str, Any]:
-    admin_token = os.getenv("AEGIS_ADMIN_TOKEN", "").strip()
-    if admin_token:
-        provided = request.headers.get("X-Admin-Token", "")
-        if not hmac.compare_digest(provided, admin_token):
-            raise HTTPException(status_code=403, detail="Invalid or missing X-Admin-Token")
+    _verify_operator_key(request)
     async with runtime.lock:
         runtime.coordinator.reset()
         runtime.persist(force=True)

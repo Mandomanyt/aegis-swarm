@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-import json
 import re
 import uuid
 from typing import Any
-
-import httpx
 
 from app.models import (
     AgentMessage,
@@ -23,7 +20,7 @@ from app.models import (
 )
 from app.routing import explain_route, remaining_eta_minutes
 from app.seed import create_initial_world
-from app.survival_bot import GROQ_API_URL, GROQ_MODELS, _get_groq_api_key
+from app.survival_bot import extract_distress_with_ai
 from app.swarm.fleet_agent import FleetMonitorAgent
 from app.swarm.routing_agent import RoutingAgent
 from app.swarm.supplier_agent import SupplierAgent
@@ -238,7 +235,10 @@ class SwarmCoordinator:
         lower = text.lower()
         actions: dict[str, Any] = {"hazards": [], "orders": []}
 
-        block_words = ("block", "collapse", "washed out", "submerged", "impassable", "cut off", "flooded", "crack")
+        block_words = (
+            "block", "collapse", "washed out", "submerged", "impassable",
+            "cut off", "flooded", "flood water", "floodwater", "water rising", "crack",
+        )
         if any(w in lower for w in block_words):
             matched_edge_id: str | None = None
             for edge in self.world.edges.values():
@@ -290,7 +290,22 @@ class SwarmCoordinator:
                     matched_shelter_name = node_name
                     break
 
+        # Exclude hazard descriptions before matching supply nouns so "urgent flood water rising" or
+        # "power line down" never falsely triggers a bottled-water or generator order.
+        hazard_phrases = (
+            "water rising",
+            "rising water",
+            "water level",
+            "flood water",
+            "floodwater",
+            "power line down",
+            "power lines down",
+            "power outage",
+        )
         supply_text = lower.replace(matched_shelter_name, " ") if matched_shelter_name else lower
+        for phrase in hazard_phrases:
+            supply_text = supply_text.replace(phrase, " ")
+
         supply_map = {
             SupplyType.WATER: ("water", "hydration", "drinking"),
             SupplyType.MEDICAL: ("medical", "medicine", "first aid", "insulin", "kit"),
@@ -338,66 +353,33 @@ class SwarmCoordinator:
         return actions
 
     async def process_natural_report_async(self, text: str) -> dict[str, Any]:
-        """Run deterministic extraction first; invoke Groq structured JSON if novel phrasing wasn't matched."""
+        """Run deterministic extraction first; invoke Gemini/Groq structured JSON if novel phrasing wasn't matched."""
         actions = self.process_natural_report(text)
         if actions["hazards"] or actions["orders"]:
             return actions
 
-        api_key = _get_groq_api_key()
-        if not api_key:
+        parsed = await extract_distress_with_ai(self.world, text)
+        if parsed is None:
             return actions
 
-        shelters = ", ".join(f"{n.id}={n.name}" for n in self.world.nodes.values() if n.kind == "shelter")
-        edges = ", ".join(f"{e.id}={self.world.nodes[e.from_node].name}<->{self.world.nodes[e.to_node].name}" for e in self.world.edges.values())
-        prompt = (
-            f"Extract emergency actions as strict JSON: "
-            f'{{"blocked_edge_id": str|null, "target_shelter_id": str|null, "supply_type": "water"|"medical"|"food"|"shelter"|"power"|null, "quantity": int|null, "priority": "critical"|"high"|"medium"}}. '
-            f"Shelters: {shelters}. Roads: {edges}. Return JSON only."
-        )
-        try:
-            async with httpx.AsyncClient(timeout=6.0) as client:
-                for model_id in GROQ_MODELS:
-                    resp = await client.post(
-                        GROQ_API_URL,
-                        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                        json={
-                            "model": model_id,
-                            "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": text}],
-                            "temperature": 0.0,
-                            "max_tokens": 250,
-                        },
-                    )
-                    if resp.status_code != 200:
-                        continue
-                    raw = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
-                    match = re.search(r"\{[\s\S]*\}", raw)
-                    if not match:
-                        continue
-                    parsed = json.loads(match.group(0))
-                    edge_id = parsed.get("blocked_edge_id")
-                    if edge_id and edge_id in self.world.edges:
-                        res = self.inject_hazard(HazardInjection(edge_id=edge_id, force_block=True, reason=f"AI field parse: {text[:80]}"))
-                        actions["hazards"].append({"edge_id": edge_id, **res})
-                    shl = parsed.get("target_shelter_id")
-                    stype = parsed.get("supply_type")
-                    if shl in self.world.nodes and stype in {s.value for s in SupplyType}:
-                        qty = max(10, min(500, int(parsed.get("quantity") or 80)))
-                        prio = parsed.get("priority") or "high"
-                        if prio not in {p.value for p in OrderPriority}:
-                            prio = "high"
-                        order = self.submit_order(
-                            ReliefOrderCreate(
-                                target_node=shl,
-                                supply_type=SupplyType(stype),
-                                quantity=qty,
-                                priority=OrderPriority(prio),
-                                notes=f"AI NL dispatch: {text[:120]}",
-                            )
-                        )
-                        actions["orders"].append(order.id)
-                    break
-        except (httpx.HTTPError, ValueError, TypeError, KeyError):
-            pass
+        if parsed.blocked_edge_id and parsed.blocked_edge_id in self.world.edges:
+            res = self.inject_hazard(
+                HazardInjection(edge_id=parsed.blocked_edge_id, force_block=True, reason=f"AI field parse: {text[:80]}")
+            )
+            actions["hazards"].append({"edge_id": parsed.blocked_edge_id, **res})
+        if parsed.target_shelter_id in self.world.nodes and parsed.supply_type in {s.value for s in SupplyType}:
+            qty = max(10, min(500, int(parsed.quantity or 80)))
+            prio = parsed.priority if parsed.priority in {p.value for p in OrderPriority} else "high"
+            order = self.submit_order(
+                ReliefOrderCreate(
+                    target_node=parsed.target_shelter_id,
+                    supply_type=SupplyType(parsed.supply_type),
+                    quantity=qty,
+                    priority=OrderPriority(prio),
+                    notes=f"AI NL dispatch: {text[:120]}",
+                )
+            )
+            actions["orders"].append(order.id)
         return actions
 
     def load_scenario(self, scenario: ScenarioType) -> None:
