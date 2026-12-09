@@ -12,6 +12,7 @@ from app.models import (
     OrderStatus,
     ReliefOrderCreate,
     RoadStatus,
+    ScenarioType,
     SupplyType,
     VehicleCapability,
 )
@@ -183,7 +184,12 @@ class TestApiEndpoints(unittest.TestCase):
     def setUp(self) -> None:
         runtime.auto_monitor = False
         runtime.coordinator.reset()
+        runtime.store.clear()
         self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        runtime.coordinator.load_scenario(ScenarioType.FLOOD)
+        runtime.store.clear()
 
     def test_end_to_end_api_flow(self) -> None:
         assert self.client.get("/").status_code == 200
@@ -231,16 +237,34 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertEqual(home.headers.get("x-frame-options"), "DENY")
         csp = home.headers.get("content-security-policy", "")
         self.assertIn("default-src 'self'", csp)
+        self.assertIn("script-src 'self'", csp)
         self.assertNotIn("unsafe-inline", csp)
         self.assertIn('aria-live="polite"', home.text)
-        self.assertIn('role="img"', home.text)
+        self.assertIn('role="region"', home.text)
         self.assertIn('role="tablist"', home.text)
 
         css_res = self.client.get("/static/styles.css")
         js_res = self.client.get("/static/app.js")
+        leaf_js = self.client.get("/static/vendor/leaflet.js")
+        leaf_css = self.client.get("/static/vendor/leaflet.css")
         self.assertEqual(css_res.status_code, 200)
         self.assertEqual(js_res.status_code, 200)
+        self.assertEqual(leaf_js.status_code, 200)
+        self.assertEqual(leaf_css.status_code, 200)
         self.assertIn("escapeHtml", js_res.text)
+
+        # Scenario switching + route explainability check
+        scen = self.client.post("/api/scenario", json={"scenario": "earthquake"})
+        self.assertEqual(scen.status_code, 200)
+        self.assertEqual(scen.json()["state"]["scenario"], "earthquake")
+        self.assertEqual(scen.json()["state"]["edges"]["E-RIV-CROSS"]["status"], "blocked")
+
+        ord_res = self.client.post(
+            "/api/orders",
+            json={"target_node": "SHL-BASIN", "supply_type": "medical", "quantity": 60, "priority": "critical"},
+        )
+        self.assertEqual(ord_res.status_code, 200)
+        self.assertTrue(len(ord_res.json()["order"]["explanation"]) > 10)
 
         # Oversized reason rejected at trust boundary
         too_long = self.client.post(

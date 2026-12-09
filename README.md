@@ -18,16 +18,16 @@ Emergency logistics fails when route planning, inventory allocation, and weather
 AegisSwarm solves this using an **Orchestrator–Worker Multi-Agent Architecture** backed by **deterministic graph and inventory math**:
 
 1. **Collaborative 5-Agent Network** (`app/agents.py`):
-   - **`WeatherMonitorAgent`**: Continuously tracks storm cells (`rainfall_mmh`, `flood_depth_m`), computes point-to-segment proximity to every road corridor, transitions roads between `CLEAR`, `DEGRADED`, and `BLOCKED`, enforces all-weather capability gates, and emits proactive `SHELTER_FLOOD_WARNING` alerts for flood-prone shelters.
-   - **`SupplierAgent`**: Evaluates regional depot inventories (`water`, `medical`, `food`, `shelter`, `power`), atomically reserves stock (`available = inventory - reserved`) to prevent double-allocation across concurrent requests, and splits large orders into multi-leg shipments when single-vehicle capacity or single-depot stock is insufficient.
-   - **`RoutingAgent`**: Computes optimal travel-time paths via deterministic **Dijkstra shortest safe-path** (`app/routing.py`), strictly excluding `BLOCKED` corridors, blocking `standard` trucks from `requires_all_weather` flooded roads, applying capability-weighted weather slowdowns (`amphibious` vs `offroad_4x4` vs `standard`), and dynamically rerouting active convoys mid-transit when roads fail ahead.
-   - **`FleetMonitorAgent`**: Tracks live interpolated vehicle coordinates `(x, y)`, fuel levels, depot cargo loading, shelter unloading, and automatic recovery of `STRANDED` units once blocked corridors reopen.
-   - **`CoordinatorAgent`**: Prioritizes queued orders (`CRITICAL` > `HIGH` > `MEDIUM`), parses natural-language field distress reports into structured hazard and order events, and logs every inter-agent handoff on a bounded `AgentMessage` audit bus.
+   - **`WeatherMonitorAgent`**: Continuously tracks storm cells (`rainfall_mmh`, `flood_depth_m`) across real Vijayawada & Krishna River GPS coordinates (`haversine_km`), transitions roads between `CLEAR`, `DEGRADED`, and `BLOCKED`, enforces all-weather capability gates, and emits proactive `SHELTER_FLOOD_WARNING` alerts for flood-prone shelters.
+   - **`SupplierAgent`**: Evaluates regional depot inventories (`Gunadala Medical Depot`, `Ibrahimpatnam Logistics`, `Mangalagiri Warehouse`), atomically reserves stock (`available = inventory - reserved`) to prevent double-allocation, and splits large orders into multi-leg shipments when single-vehicle capacity or single-depot stock is insufficient.
+   - **`RoutingAgent`**: Computes optimal travel-time paths via deterministic **Dijkstra shortest safe-path** (`app/routing.py`), generates human-readable **AI Route Explanations** ("why this detour was chosen"), strictly excludes `BLOCKED` corridors, blocks `standard` trucks from `requires_all_weather` flooded roads, and dynamically reroutes active convoys mid-transit when roads fail ahead.
+   - **`FleetMonitorAgent`**: Interpolates live vehicle GPS coordinates along multi-waypoint road polylines, tracks remaining ETA & fuel, and recovers `STRANDED` units once blocked corridors reopen.
+   - **`CoordinatorAgent`**: Prioritizes queued orders (`CRITICAL` > `HIGH` > `MEDIUM`), supports 3 disaster scenarios (`flood`, `cyclone`, `earthquake`), parses natural-language field distress reports, and logs every inter-agent handoff on a bounded `AgentMessage` bus.
 
 2. **Design Philosophy**:
-   - **Deterministic Reliability First**: Arithmetic, stock conservation, and pathfinding are executed deterministically in Python (`heapq` + Pydantic v2 strict validation) rather than delegating safety-critical math to stochastic text generation.
-   - **Telemetry-Grounded Survival Guide Bot** (`app/survival_bot.py`): Answers civilian and responder evacuation/first-aid/water-safety questions grounded in live blocked roads and high-ground shelter telemetry. Uses Groq (`GROQ_API_KEY` via `.env`, never hardcoded) when configured and automatically falls back to a deterministic offline safety engine if no key is provided.
-   - **Security & Accessibility by Design**: Enforces strict HTTP security headers (`Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'` with zero `'unsafe-inline'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`), DOM HTML escaping (`escapeHtml`), Pydantic input bounds, light-mode high-contrast WCAG typography, ARIA tabs & live regions, and non-color road cues.
+   - **Deterministic Reliability + Real-Time Sync**: Arithmetic, stock conservation, and pathfinding run deterministically in Python (`heapq` + Pydantic v2), persisted locally with zero-config `sqlite3` (`app/storage.py`) and pushed live over Server-Sent Events (`/api/stream`).
+   - **Telemetry-Grounded Survival Guide Bot** (`app/survival_bot.py`): Answers civilian and responder evacuation/first-aid/water-safety questions in plain human place names grounded in live blocked roads and high-ground shelters. Uses Groq (`GROQ_API_KEY` via `.env`, never hardcoded) when configured and falls back seamlessly to a deterministic offline safety engine when no key is set.
+   - **Security & Accessibility by Design**: Locally vendored `leaflet.js`/`leaflet.css` with strict CSP (`script-src 'self'; style-src 'self'`, zero `'unsafe-inline'`), DOM HTML escaping (`escapeHtml`), Pydantic trust-boundary bounds, high-contrast light cartographic UI, ARIA tabs/live regions, and interactive map popups.
 
 ---
 
@@ -68,15 +68,17 @@ aegis-swarm/
 ├── app/
 │   ├── __init__.py
 │   ├── models.py        # Strict Pydantic v2 schemas & trust-boundary validators
-│   ├── seed.py          # Regional disaster graph (10 nodes, 15 roads, 3 suppliers, 4 vehicles)
-│   ├── routing.py       # Deterministic Dijkstra safe-route & passability engine
+│   ├── seed.py          # Vijayawada & Krishna River GPS graph + 3 disaster scenarios
+│   ├── routing.py       # Deterministic Dijkstra safe-route, ETA & route explainability
 │   ├── agents.py        # 5-agent SwarmCoordinator + NL distress parser
+│   ├── storage.py       # Zero-config SQLite snapshot persistence
 │   ├── survival_bot.py  # Context-aware Survival Guide bot (Groq LLM + offline fallback)
-│   ├── main.py          # FastAPI server, asyncio monitor loop, strict CSP headers, REST API
+│   ├── main.py          # FastAPI server, SSE /api/stream, strict CSP headers, REST API
 │   └── static/
+│       ├── vendor/      # Locally bundled Leaflet 1.9.4 JS & CSS (zero external script CDNs)
 │       ├── index.html   # Light-Theme App-Shell tactical UI
 │       ├── styles.css   # High-contrast light theme & responsive layout
-│       └── app.js       # XSS-safe SVG map renderer, tabs & Survival Guide chat
+│       └── app.js       # Interactive Leaflet Vijayawada map, popups, SSE & Help Bot
 ├── tests/
 │   └── test_swarm.py    # 13 unit, integration, security, and regression tests
 ├── .env.example         # Optional GROQ_API_KEY template (secrets stay out of git)
@@ -85,10 +87,12 @@ aegis-swarm/
 ```
 
 ### Key API Endpoints
-* `GET /` — Light-Theme Tactical Command App
-* `GET /api/state` — Full synchronized world state, fleet positions, orders, and inter-agent messages
-* `POST /api/orders` — Dispatch a structured relief order
-* `POST /api/report` — Submit a free-text field distress report for NLU parsing and autonomous dispatch
+* `GET /` — Light-Theme Vijayawada Leaflet Command App
+* `GET /api/stream` — Real-time Server-Sent Events (SSE) world-state stream
+* `GET /api/state` — Full synchronized world state, fleet GPS positions, orders, and agent logs
+* `POST /api/scenario` — Switch between `flood`, `cyclone`, and `earthquake` disaster scenarios
+* `POST /api/orders` — Dispatch a structured relief order with AI route explanation
+* `POST /api/report` — Submit a free-text field distress report for NLU parsing and dispatch
 * `POST /api/survival-guide` — Query the live-telemetry Survival Guide Help Desk bot
 * `POST /api/hazards` — Inject a road block, road clearance, or storm surge (triggers immediate rerouting)
 * `POST /api/step` / `POST /api/monitor/toggle` — Step simulation manually or toggle background monitoring
@@ -114,8 +118,8 @@ python -m unittest discover -s tests -v
 
 ## 4. Assumptions Made
 
-1. **Simulated Geospatial & Telemetry Layer**: The platform models a representative regional river-basin disaster network (10 nodes, 15 road corridors, Euclidean `(x, y)` coordinates mapped to corridor `distance_km`) with discrete `4-minute` simulation ticks instead of live external GPS/NOAA APIs, enabling reproducible offline evaluation and rapid chaos testing.
-2. **In-Memory Concurrency Model**: Operational state is held in memory and synchronized via `asyncio.Lock` inside FastAPI's lifespan loop for sub-millisecond coordination; production multi-instance deployment would swap in PostgreSQL/Redis backing without changing agent interfaces.
-3. **Deterministic Field Report NLU**: `process_natural_report()` uses deterministic keyword/landmark matching (tagged with a `shortcut:` ceiling) so field dispatch parsing works reliably with zero external API keys; an external LLM structured-output adapter can be plugged in for multilingual or ambiguous free text.
+1. **Real Regional Coordinates with Simulated Live Telemetry**: Geospatial nodes (`lat`, `lng`) and Haversine road distances (`distance_km`) represent the real Vijayawada & Krishna River basin corridor (`Prakasam Barrage`, `Benz Circle`, `Krishnalanka`, `Tadepalli`, `Gunadala`, `Ibrahimpatnam`, `Mangalagiri`), while vehicle movement and storm intensity evolve across discrete `4-minute` telemetry ticks for reproducible offline testing.
+2. **Single-Process Concurrency with Local SQLite Persistence**: Operational state is synchronized via `asyncio.Lock` and persisted locally via stdlib `sqlite3` (`aegis_swarm.db`, gitignored) so missions survive restarts with zero external database setup.
+3. **Deterministic Field Report NLU**: `process_natural_report()` uses deterministic keyword/landmark matching (tagged with a `shortcut:` ceiling) so field dispatch parsing works reliably with zero external API keys; an optional LLM structured-output adapter can extend it for multilingual text.
 4. **Vehicle Capability & Fuel Rules**: Fleet vehicles are categorized into `standard`, `offroad_4x4`, and `amphibious`, consume `0.8%` fuel per active tick, and replenish `5.0%` fuel per tick while `IDLE` at depots/hubs.
-5. **Self-Contained Frontend**: The dashboard uses a single dependency-free HTML/SVG/JS file served directly by FastAPI, requiring no Node build toolchain and using explicit DOM escaping (`escapeHtml`) across all rendered fields.
+5. **Strict-CSP Self-Hosted Frontend**: Leaflet (`1.9.4`) JS and CSS are bundled locally under `app/static/vendor/` so no third-party scripts or `'unsafe-inline'` directives are required; only Carto/OSM map tiles load via `img-src`.

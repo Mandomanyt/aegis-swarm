@@ -19,6 +19,12 @@ class SupplyType(str, Enum):
     POWER = "power"
 
 
+class ScenarioType(str, Enum):
+    FLOOD = "flood"
+    CYCLONE = "cyclone"
+    EARTHQUAKE = "earthquake"
+
+
 class RoadStatus(str, Enum):
     CLEAR = "clear"
     DEGRADED = "degraded"  # Passable with weather speed penalty (or 4x4/amphibious only if severe)
@@ -26,9 +32,9 @@ class RoadStatus(str, Enum):
 
 
 class VehicleCapability(str, Enum):
-    STANDARD = "standard"      # Cannot traverse flood-risk degraded roads above threshold
+    STANDARD = "standard"
     OFFROAD_4X4 = "offroad_4x4"
-    AMPHIBIOUS = "amphibious"  # Can traverse flooded degraded roads at reduced speed
+    AMPHIBIOUS = "amphibious"
 
 
 class VehicleStatus(str, Enum):
@@ -58,8 +64,8 @@ class GeoNode(BaseModel):
     id: str
     name: str
     kind: str  # "hub", "supplier", "shelter", "junction"
-    x: float = Field(ge=0, le=1000)
-    y: float = Field(ge=0, le=600)
+    lat: float = Field(ge=-90.0, le=90.0)
+    lng: float = Field(ge=-180.0, le=180.0)
     elevation_m: float = 10.0
     flood_prone: bool = False
 
@@ -74,14 +80,15 @@ class RoadEdge(BaseModel):
     hazard_level: float = Field(default=0.0, ge=0.0, le=1.0)
     requires_all_weather: bool = False
     reason: str = ""
+    waypoints: list[tuple[float, float]] = Field(default_factory=list)
 
 
 class WeatherZone(BaseModel):
     id: str
     name: str
-    center_x: float
-    center_y: float
-    radius: PositiveFloat
+    center_lat: float = Field(ge=-90.0, le=90.0)
+    center_lng: float = Field(ge=-180.0, le=180.0)
+    radius_km: PositiveFloat
     rainfall_mmh: NonNegativeFloat = 0.0
     wind_kmh: NonNegativeFloat = 10.0
     flood_depth_m: NonNegativeFloat = 0.0
@@ -106,8 +113,8 @@ class Vehicle(BaseModel):
     capability: VehicleCapability
     capacity_units: PositiveInt
     current_node: str
-    x: float
-    y: float
+    lat: float
+    lng: float
     status: VehicleStatus = VehicleStatus.IDLE
     fuel_pct: float = Field(default=100.0, ge=0.0, le=100.0)
     assigned_order_id: str | None = None
@@ -115,7 +122,9 @@ class Vehicle(BaseModel):
     pending_goal: str | None = None
     cargo: dict[SupplyType, int] = Field(default_factory=dict)
     route: list[str] = Field(default_factory=list)
-    route_progress: float = Field(default=0.0, ge=0.0, le=1.0)  # Progress along route[0] -> route[1]
+    route_progress: float = Field(default=0.0, ge=0.0, le=1.0)
+    eta_minutes: float = 0.0
+    route_reason: str = ""
 
 
 class ReliefOrderCreate(BaseModel):
@@ -150,6 +159,10 @@ class HazardInjection(BaseModel):
     reason: str = Field(default="Severe weather update", max_length=250)
 
 
+class ScenarioSelect(BaseModel):
+    scenario: ScenarioType
+
+
 class ShipmentLeg(BaseModel):
     supplier_id: str
     vehicle_id: str
@@ -157,6 +170,7 @@ class ShipmentLeg(BaseModel):
     route_to_supplier: list[str]
     route_to_target: list[str]
     eta_minutes: float
+    explanation: str = ""
     status: str = "active"
 
 
@@ -169,6 +183,7 @@ class ReliefOrder(BaseModel):
     priority: OrderPriority
     status: OrderStatus = OrderStatus.PENDING
     notes: str = ""
+    explanation: str = ""
     legs: list[ShipmentLeg] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -194,6 +209,7 @@ class SwarmMetrics(BaseModel):
 
 
 class WorldState(BaseModel):
+    scenario: ScenarioType = ScenarioType.FLOOD
     nodes: dict[str, GeoNode]
     edges: dict[str, RoadEdge]
     weather_zones: dict[str, WeatherZone]

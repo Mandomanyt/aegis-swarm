@@ -28,7 +28,6 @@ def edge_traversal_minutes(edge: RoadEdge, capability: VehicleCapability) -> flo
     if edge.requires_all_weather and capability == VehicleCapability.STANDARD:
         return None
 
-    # Amphibious vehicles suffer half the weather slowdown on degraded flood roads.
     penalty_scale = 0.25 if capability == VehicleCapability.AMPHIBIOUS else 0.60
     speed_factor = max(0.20, 1.0 - penalty_scale * edge.hazard_level)
     effective_speed = edge.base_speed_kmh * speed_factor
@@ -93,7 +92,7 @@ def find_safe_route(
     return RouteResult(
         path=path,
         eta_minutes=round(best_time[goal_node], 1),
-        total_distance_km=round(total_km, 1),
+        total_distance_km=round(total_km, 2),
         uses_degraded=uses_degraded,
     )
 
@@ -105,3 +104,30 @@ def route_is_passable(world: WorldState, route: list[str], capability: VehicleCa
         if edge is None or edge_traversal_minutes(edge, capability) is None:
             return False
     return True
+
+
+def remaining_eta_minutes(world: WorldState, route: list[str], progress: float, capability: VehicleCapability) -> float:
+    """Compute remaining travel ETA in minutes along an active route."""
+    if len(route) < 2:
+        return 0.0
+    total = 0.0
+    for idx, (a, b) in enumerate(zip(route, route[1:])):
+        edge = find_edge(world, a, b)
+        mins = edge_traversal_minutes(edge, capability) if edge else None
+        if mins is None:
+            continue
+        total += mins * (1.0 - progress) if idx == 0 else mins
+    return round(total, 1)
+
+
+def explain_route(world: WorldState, chosen: RouteResult, capability: VehicleCapability) -> str:
+    """Explain in plain English why this route was chosen and which hazards were avoided."""
+    names = [world.nodes[nid].name for nid in chosen.path]
+    blocked_names = [
+        f"{world.nodes[e.from_node].name} ↔ {world.nodes[e.to_node].name}"
+        for e in world.edges.values()
+        if e.status == RoadStatus.BLOCKED
+    ]
+    avoided = f" Bypassed {len(blocked_names)} closed corridor(s) ({blocked_names[0]})." if blocked_names else ""
+    hazard_note = " Uses 4x4/amphibious clearance on flooded segment." if chosen.uses_degraded else ""
+    return f"Chosen {' -> '.join(names)} ({chosen.total_distance_km} km, ~{chosen.eta_minutes}m).{avoided}{hazard_note}".strip()

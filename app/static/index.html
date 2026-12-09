@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AegisSwarm — Autonomous Emergency Logistics Command</title>
+  <title>AegisSwarm — Vijayawada Emergency Logistics Command</title>
+  <link rel="stylesheet" href="/static/vendor/leaflet.css" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -17,11 +18,17 @@
       </div>
       <div>
         <h1>AegisSwarm</h1>
-        <p class="subtitle">Emergency Relief &amp; Safe-Route Coordination</p>
+        <p class="subtitle">Vijayawada Krishna Basin · Autonomous Relief Logistics</p>
       </div>
     </div>
 
-    <div class="toolbar" role="toolbar" aria-label="Guided Actions and Simulation Controls">
+    <div class="toolbar" role="toolbar" aria-label="Disaster Scenario and Simulation Controls">
+      <label for="scenarioSelect" class="sr-only">Disaster Scenario</label>
+      <select id="scenarioSelect" class="select-scenario" title="Switch Disaster Scenario">
+        <option value="flood">River Monsoon Flood</option>
+        <option value="cyclone">Cyclone &amp; Power Outage</option>
+        <option value="earthquake">Bridge &amp; Overpass Collapse</option>
+      </select>
       <button id="demoDispatchBtn" type="button" class="btn btn-primary">1. Dispatch Aid</button>
       <button id="demoFloodBtn" type="button" class="btn btn-warn">2. Flash Flood</button>
       <button id="resetBtn" type="button" class="btn">Reset</button>
@@ -40,16 +47,14 @@
     <section class="card map-panel" aria-labelledby="mapTitle">
       <div class="panel-head">
         <div class="panel-title-wrap">
-          <h2 id="mapTitle">Regional Crisis Map</h2>
+          <h2 id="mapTitle">Vijayawada Live Crisis Map</h2>
           <span id="simTimeLabel" class="chip">Sim +0m · Click any road or shelter</span>
         </div>
         <div class="mini-stats" id="miniStats" aria-label="Live Operational Counters"></div>
       </div>
 
       <div class="map-frame">
-        <svg id="mapSvg" viewBox="0 0 960 580" role="img"
-          aria-label="Interactive regional crisis map showing terrain elevation, river flood zones, road statuses, supply hubs, shelters, and active relief vehicles"></svg>
-        <div id="mapInspector" class="map-inspector" hidden aria-live="polite"></div>
+        <div id="leafletMap" role="region" aria-label="Interactive street and river map of Vijayawada showing flood zones, road statuses, supply depots, shelters, and moving rescue convoys"></div>
       </div>
 
       <div class="legend" aria-label="Map Legend">
@@ -62,7 +67,10 @@
 
       <div id="situationStrip" class="situation-strip" aria-live="polite">
         <span class="sit-tag">LIVE BRIEF</span>
-        <span id="situationText">All routes monitored. Click "1. Dispatch Aid" or click any shelter on the map.</span>
+        <div class="sit-body">
+          <div id="situationText">All corridors monitored across Vijayawada. Click "1. Dispatch Aid" or click any shelter on the map.</div>
+          <div id="explainText" class="explain-line" hidden></div>
+        </div>
       </div>
 
       <div class="dispatch-box">
@@ -101,7 +109,7 @@
         <form id="nlForm" class="nl-row" hidden>
           <label for="nlInput" class="sr-only">Field distress report</label>
           <input id="nlInput" type="text" maxlength="500"
-            placeholder="e.g. Riverbend bridge flooded! Urgent 90 medical kits needed at Delta Relief Camp" />
+            placeholder="e.g. Prakasam barrage flooded! Urgent 90 medical kits needed at Tadepalli shelter" />
           <button type="submit" class="btn btn-primary">Analyze &amp; Act</button>
         </form>
       </div>
@@ -127,7 +135,7 @@
       </div>
 
       <div id="pane-orders" class="tab-pane" role="tabpanel" aria-labelledby="tab-orders" hidden>
-        <div class="sub-head"><span>Relief Orders</span></div>
+        <div class="sub-head"><span>Relief Orders &amp; Route Explainability</span></div>
         <div id="ordersList" class="scroll-area half-scroll"></div>
         <div class="sub-head"><span>Response Fleet</span></div>
         <div id="fleetList" class="scroll-area half-scroll"></div>
@@ -168,6 +176,7 @@
     </aside>
   </main>
 
+  <script src="/static/vendor/leaflet.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

@@ -13,9 +13,10 @@ from app.models import (
     OrderStatus,
     ReliefOrder,
     ReliefOrderCreate,
-    RoadEdge,
     RoadStatus,
+    ScenarioType,
     ShipmentLeg,
+    Supplier,
     SupplyType,
     Vehicle,
     VehicleCapability,
@@ -23,8 +24,15 @@ from app.models import (
     WeatherZone,
     WorldState,
 )
-from app.routing import edge_traversal_minutes, find_edge, find_safe_route, route_is_passable
-from app.seed import create_initial_world
+from app.routing import (
+    edge_traversal_minutes,
+    explain_route,
+    find_edge,
+    find_safe_route,
+    remaining_eta_minutes,
+    route_is_passable,
+)
+from app.seed import create_initial_world, haversine_km
 
 SIM_MINUTES_PER_TICK = 4.0
 MAX_MESSAGES = 200
@@ -34,12 +42,12 @@ def _short_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:6].upper()}"
 
 
-def _point_to_segment_distance(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
-    dx, dy = bx - ax, by - ay
+def _point_to_segment_km(plat: float, plng: float, alat: float, alng: float, blat: float, blng: float) -> float:
+    dx, dy = blat - alat, blng - alng
     if dx == 0 and dy == 0:
-        return math.hypot(px - ax, py - ay)
-    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
-    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+        return haversine_km(plat, plng, alat, alng)
+    t = max(0.0, min(1.0, ((plat - alat) * dx + (plng - alng) * dy) / (dx * dx + dy * dy)))
+    return haversine_km(plat, plng, alat + t * dx, alng + t * dy)
 
 
 class SwarmCoordinator:
@@ -48,14 +56,17 @@ class SwarmCoordinator:
     def __init__(self, world: WorldState | None = None, seed: int = 42) -> None:
         self.world = world or create_initial_world()
         self._rng = random.Random(seed)
-        self._manual_blocks: set[str] = set()
+        self._manual_blocks: set[str] = {
+            e.id for e in self.world.edges.values() if e.status == RoadStatus.BLOCKED
+        }
         self._warned_shelters: set[str] = set()
-        self.emit(
-            "CoordinatorAgent",
-            "ALL",
-            "SWARM_ONLINE",
-            "Emergency logistics swarm initialized with Weather, Supplier, Routing, and Fleet agents.",
-        )
+        if not self.world.messages:
+            self.emit(
+                "CoordinatorAgent",
+                "ALL",
+                "SWARM_ONLINE",
+                "Vijayawada emergency logistics swarm initialized across Weather, Supplier, Routing, and Fleet agents.",
+            )
         self._recompute_metrics()
 
     def emit(
@@ -90,7 +101,6 @@ class SwarmCoordinator:
             for zone in self.world.weather_zones.values():
                 delta_rain = self._rng.uniform(-5.0, 4.0)
                 zone.rainfall_mmh = round(max(0.0, min(140.0, zone.rainfall_mmh + delta_rain)), 1)
-                # Flood depth rises with heavy rain (>45 mm/h) and drains slowly below that.
                 delta_flood = (zone.rainfall_mmh - 45.0) * 0.004
                 zone.flood_depth_m = round(max(0.0, min(2.2, zone.flood_depth_m + delta_flood)), 2)
                 zone.severity = round(min(1.0, max(zone.rainfall_mmh / 120.0, zone.flood_depth_m / 1.5)), 2)
@@ -105,9 +115,11 @@ class SwarmCoordinator:
             worst_flood = 0.0
             worst_zone: WeatherZone | None = None
             for zone in self.world.weather_zones.values():
-                dist = _point_to_segment_distance(zone.center_x, zone.center_y, n1.x, n1.y, n2.x, n2.y)
-                if dist <= zone.radius:
-                    proximity = 1.0 - (dist / zone.radius) * 0.45
+                dist_km = _point_to_segment_km(
+                    zone.center_lat, zone.center_lng, n1.lat, n1.lng, n2.lat, n2.lng
+                )
+                if dist_km <= zone.radius_km:
+                    proximity = 1.0 - (dist_km / zone.radius_km) * 0.45
                     eff_sev = min(1.0, zone.severity * proximity)
                     if eff_sev > worst_severity:
                         worst_severity = eff_sev
@@ -123,11 +135,11 @@ class SwarmCoordinator:
             elif worst_severity >= 0.32 or worst_flood >= 0.25:
                 edge.status = RoadStatus.DEGRADED
                 edge.hazard_level = round(worst_severity, 2)
-                edge.requires_all_weather = worst_flood >= 0.40
+                edge.requires_all_weather = worst_flood >= 0.35
                 edge.reason = (
-                    f"Severe storm & standing water ({worst_flood:.2f}m)"
+                    f"Standing water ({worst_flood:.2f}m) — 4x4/Amphibious only"
                     if edge.requires_all_weather
-                    else f"Heavy rain slowdown ({worst_zone.name if worst_zone else 'storm'})"
+                    else f"Heavy storm slowdown ({worst_zone.name if worst_zone else 'storm'})"
                 )
             else:
                 edge.status = RoadStatus.CLEAR
@@ -141,7 +153,7 @@ class SwarmCoordinator:
                     "WeatherMonitorAgent",
                     "RoutingAgent",
                     "ROAD_STATUS_CHANGED",
-                    f"{edge.id} ({edge.from_node}↔{edge.to_node}) changed {prev_status.value} -> {edge.status.value}: {edge.reason or 'Cleared'}",
+                    f"{n1.name} ↔ {n2.name} changed {prev_status.value} → {edge.status.value}: {edge.reason or 'Cleared'}",
                     {"edge_id": edge.id, "status": edge.status.value},
                 )
 
@@ -152,9 +164,9 @@ class SwarmCoordinator:
             local_flood = 0.0
             trigger_zone = ""
             for zone in self.world.weather_zones.values():
-                dist = math.hypot(zone.center_x - node.x, zone.center_y - node.y)
-                if dist <= zone.radius:
-                    eff_flood = zone.flood_depth_m * (1.0 - (dist / zone.radius) * 0.45)
+                dist_km = haversine_km(zone.center_lat, zone.center_lng, node.lat, node.lng)
+                if dist_km <= zone.radius_km:
+                    eff_flood = zone.flood_depth_m * (1.0 - (dist_km / zone.radius_km) * 0.45)
                     if eff_flood > local_flood:
                         local_flood = eff_flood
                         trigger_zone = zone.name
@@ -164,7 +176,7 @@ class SwarmCoordinator:
                     "WeatherMonitorAgent",
                     "CoordinatorAgent",
                     "SHELTER_FLOOD_WARNING",
-                    f"Flood surge risk at {node.name} ({node.id}): {local_flood:.2f}m from {trigger_zone}. Prioritize high-clearance/amphibious dispatch.",
+                    f"Flood surge risk at {node.name}: {local_flood:.2f}m from {trigger_zone}. Prioritize high-clearance dispatch.",
                     {"node_id": node.id, "flood_depth_m": round(local_flood, 2)},
                 )
             elif local_flood < 0.55:
@@ -179,6 +191,8 @@ class SwarmCoordinator:
             edge = self.world.edges.get(payload.edge_id)
             if edge is None:
                 raise KeyError(f"Unknown edge_id: {payload.edge_id}")
+            n1 = self.world.nodes[edge.from_node].name
+            n2 = self.world.nodes[edge.to_node].name
             if payload.force_block is True:
                 self._manual_blocks.add(edge.id)
                 edge.status = RoadStatus.BLOCKED
@@ -201,7 +215,7 @@ class SwarmCoordinator:
                 "WeatherMonitorAgent",
                 "CoordinatorAgent",
                 "HAZARD_ALERT",
-                f"Manual hazard update on {edge.id}: {edge.status.value} ({edge.reason or 'Cleared'})",
+                f"Corridor {n1} ↔ {n2}: {edge.status.value} ({edge.reason or 'Cleared'})",
                 {"edge_id": edge.id, "status": edge.status.value},
             )
 
@@ -245,11 +259,12 @@ class SwarmCoordinator:
         )
         self.world.orders[order.id] = order
 
+        target_name = self.world.nodes[req.target_node].name
         self.emit(
             "CoordinatorAgent",
             "SupplierAgent",
             "REQUEST_SUPPLIES",
-            f"New {req.priority.value} order {order.id}: {req.quantity}x {req.supply_type.value} -> {req.target_node}",
+            f"New {req.priority.value} order: {req.quantity}x {req.supply_type.value} → {target_name}",
             {"order_id": order.id, "target_node": req.target_node},
         )
         self._dispatch_order(order)
@@ -262,7 +277,6 @@ class SwarmCoordinator:
         if remaining <= 0:
             return
 
-        # Candidate matching: choose (supplier, vehicle, route_to_sup, route_to_target, qty)
         while remaining > 0:
             best_plan = self._find_best_assignment(order.supply_type, order.target_node, remaining)
             if best_plan is None:
@@ -272,9 +286,9 @@ class SwarmCoordinator:
             supplier = self.world.suppliers[sup_id]
             vehicle = self.world.vehicles[veh_id]
 
-            # Atomic stock reservation
             supplier.reserved[order.supply_type] = supplier.reserved.get(order.supply_type, 0) + qty
             total_eta = round(r_to_sup.eta_minutes + r_to_tgt.eta_minutes, 1)
+            why_route = explain_route(self.world, r_to_tgt, vehicle.capability)
 
             leg = ShipmentLeg(
                 supplier_id=sup_id,
@@ -283,15 +297,18 @@ class SwarmCoordinator:
                 route_to_supplier=r_to_sup.path,
                 route_to_target=r_to_tgt.path,
                 eta_minutes=total_eta,
+                explanation=why_route,
             )
             order.legs.append(leg)
+            if not order.explanation:
+                order.explanation = why_route
 
             vehicle.assigned_order_id = order.id
             vehicle.assigned_supplier_id = sup_id
             vehicle.route_progress = 0.0
+            vehicle.route_reason = why_route
 
             if vehicle.current_node == supplier.node_id:
-                # Immediate pickup at supplier depot
                 self._load_cargo_at_supplier(vehicle, supplier, order.supply_type, qty)
                 vehicle.route = list(r_to_tgt.path)
                 vehicle.pending_goal = order.target_node
@@ -301,19 +318,22 @@ class SwarmCoordinator:
                 vehicle.pending_goal = supplier.node_id
                 vehicle.status = VehicleStatus.EN_ROUTE_TO_SUPPLIER
 
+            vehicle.eta_minutes = remaining_eta_minutes(self.world, vehicle.route, 0.0, vehicle.capability)
+
+            route_names = " → ".join(self.world.nodes[n].name for n in r_to_tgt.path)
             self.emit(
                 "SupplierAgent",
                 "RoutingAgent",
                 "STOCK_RESERVED",
-                f"Reserved {qty}x {order.supply_type.value} at {supplier.name} for {order.id}.",
+                f"Reserved {qty}x {order.supply_type.value} at {supplier.name}.",
                 {"supplier_id": sup_id, "quantity": qty},
             )
             self.emit(
                 "RoutingAgent",
                 "FleetMonitorAgent",
                 "DISPATCH_ROUTE",
-                f"Assigned {vehicle.callsign} ({vehicle.capability.value}) via {' -> '.join(r_to_tgt.path)} (ETA {total_eta}m).",
-                {"vehicle_id": veh_id, "route": r_to_tgt.path, "eta_minutes": total_eta},
+                f"Dispatched {vehicle.callsign}: {route_names} (ETA {total_eta}m).",
+                {"vehicle_id": veh_id, "route": r_to_tgt.path, "eta_minutes": total_eta, "explanation": why_route},
             )
 
             remaining -= qty
@@ -327,7 +347,7 @@ class SwarmCoordinator:
                 "CoordinatorAgent",
                 "ALL",
                 "PARTIAL_DISPATCH",
-                f"Order {order.id} partially dispatched ({total_committed}/{order.quantity}); remaining awaiting fleet/stock.",
+                f"Partially dispatched ({total_committed}/{order.quantity}); remaining queued for next free unit.",
             )
         else:
             order.status = OrderStatus.BLOCKED if not self._has_any_stock(order.supply_type) else OrderStatus.PENDING
@@ -335,7 +355,7 @@ class SwarmCoordinator:
                 "CoordinatorAgent",
                 "ALL",
                 "DISPATCH_DEFERRED",
-                f"Order {order.id} queued ({order.status.value}): no available vehicle+safe route right now.",
+                f"Order queued ({order.status.value}): waiting for available vehicle or safe corridor.",
             )
 
     def _has_any_stock(self, supply_type: SupplyType) -> bool:
@@ -380,7 +400,6 @@ class SwarmCoordinator:
                     continue
 
                 total_time = r_to_sup.eta_minutes + r_to_tgt.eta_minutes
-                # Prefer assignments fulfilling more quantity per trip while minimizing ETA
                 score = total_time - (qty * 0.08)
                 if score < best_score:
                     best_score = score
@@ -421,13 +440,12 @@ class SwarmCoordinator:
                 continue
 
             goal = vehicle.route[-1]
-            # If the immediate edge being traversed just closed, fall back to route[0]; else reroute from route[1]
             immediate_edge = find_edge(self.world, vehicle.route[0], vehicle.route[1])
             if immediate_edge is None or edge_traversal_minutes(immediate_edge, vehicle.capability) is None:
                 anchor = vehicle.route[0]
                 vehicle.route_progress = 0.0
                 n = self.world.nodes[anchor]
-                vehicle.x, vehicle.y = n.x, n.y
+                vehicle.lat, vehicle.lng = n.lat, n.lng
                 vehicle.current_node = anchor
             else:
                 anchor = vehicle.route[1]
@@ -437,6 +455,7 @@ class SwarmCoordinator:
                 vehicle.status = VehicleStatus.STRANDED
                 vehicle.pending_goal = goal
                 vehicle.route = []
+                vehicle.eta_minutes = 0.0
                 if vehicle.assigned_order_id and vehicle.assigned_order_id in self.world.orders:
                     order = self.world.orders[vehicle.assigned_order_id]
                     has_moving_leg = any(
@@ -449,11 +468,13 @@ class SwarmCoordinator:
                     )
                     if not has_moving_leg and order.status != OrderStatus.DELIVERED:
                         order.status = OrderStatus.BLOCKED
+                anchor_name = self.world.nodes[anchor].name
+                goal_name = self.world.nodes[goal].name
                 self.emit(
                     "RoutingAgent",
                     "CoordinatorAgent",
                     "NO_SAFE_ROUTE",
-                    f"{vehicle.callsign} stranded at {anchor}: all paths to {goal} are blocked.",
+                    f"{vehicle.callsign} holding at {anchor_name}: all corridors to {goal_name} are blocked.",
                     {"vehicle_id": vehicle.id, "goal": goal},
                 )
                 continue
@@ -463,16 +484,44 @@ class SwarmCoordinator:
             else:
                 vehicle.route = [vehicle.route[0]] + new_route.path
 
+            why = explain_route(self.world, new_route, vehicle.capability)
+            vehicle.route_reason = why
+            vehicle.eta_minutes = remaining_eta_minutes(self.world, vehicle.route, vehicle.route_progress, vehicle.capability)
+            if vehicle.assigned_order_id and vehicle.assigned_order_id in self.world.orders:
+                self.world.orders[vehicle.assigned_order_id].explanation = why
+
             self.world.metrics.reroutes_performed += 1
             rerouted.append(vehicle.id)
+            route_names = " → ".join(self.world.nodes[n].name for n in vehicle.route)
             self.emit(
                 "RoutingAgent",
                 "FleetMonitorAgent",
                 "DYNAMIC_REROUTE",
-                f"Rerouted {vehicle.callsign} around hazard -> {' -> '.join(vehicle.route)} (new ETA {new_route.eta_minutes}m).",
-                {"vehicle_id": vehicle.id, "new_route": vehicle.route},
+                f"Rerouted {vehicle.callsign} around hazard → {route_names} (ETA {new_route.eta_minutes}m).",
+                {"vehicle_id": vehicle.id, "new_route": vehicle.route, "explanation": why},
             )
         return rerouted
+
+    def _interpolate_position(self, route_a: str, route_b: str, progress: float) -> tuple[float, float]:
+        n_a = self.world.nodes[route_a]
+        n_b = self.world.nodes[route_b]
+        edge = find_edge(self.world, route_a, route_b)
+        if edge and edge.waypoints:
+            pts = (
+                [(n_a.lat, n_a.lng), *edge.waypoints, (n_b.lat, n_b.lng)]
+                if edge.from_node == route_a
+                else [(n_a.lat, n_a.lng), *reversed(edge.waypoints), (n_b.lat, n_b.lng)]
+            )
+            seg_float = progress * (len(pts) - 1)
+            idx = min(len(pts) - 2, int(seg_float))
+            local_t = seg_float - idx
+            lat = pts[idx][0] + (pts[idx + 1][0] - pts[idx][0]) * local_t
+            lng = pts[idx][1] + (pts[idx + 1][1] - pts[idx][1]) * local_t
+            return round(lat, 6), round(lng, 6)
+        return (
+            round(n_a.lat + (n_b.lat - n_a.lat) * progress, 6),
+            round(n_a.lng + (n_b.lng - n_a.lng) * progress, 6),
+        )
 
     def _advance_fleet(self) -> list[str]:
         completed_orders: list[str] = []
@@ -480,10 +529,10 @@ class SwarmCoordinator:
         for vehicle in self.world.vehicles.values():
             if vehicle.status in (VehicleStatus.IDLE, VehicleStatus.DELIVERED):
                 vehicle.fuel_pct = min(100.0, round(vehicle.fuel_pct + 5.0, 1))
+                vehicle.eta_minutes = 0.0
                 continue
 
             if vehicle.status == VehicleStatus.STRANDED:
-                # Attempt self-recovery if a road reopened
                 goal = vehicle.pending_goal or (vehicle.route[-1] if vehicle.route else None)
                 if goal and vehicle.assigned_order_id:
                     recovery = find_safe_route(self.world, vehicle.current_node, goal, vehicle.capability)
@@ -491,6 +540,8 @@ class SwarmCoordinator:
                         vehicle.route = recovery.path
                         vehicle.pending_goal = goal
                         vehicle.route_progress = 0.0
+                        vehicle.eta_minutes = recovery.eta_minutes
+                        vehicle.route_reason = explain_route(self.world, recovery, vehicle.capability)
                         vehicle.status = (
                             VehicleStatus.EN_ROUTE_TO_TARGET if vehicle.cargo else VehicleStatus.EN_ROUTE_TO_SUPPLIER
                         )
@@ -498,11 +549,13 @@ class SwarmCoordinator:
                         if order and order.status == OrderStatus.BLOCKED:
                             assigned_total = sum(l.quantity for l in order.legs) + order.fulfilled_qty
                             order.status = OrderStatus.IN_TRANSIT if assigned_total >= order.quantity else OrderStatus.PARTIAL
+                            order.explanation = vehicle.route_reason
+                        route_names = " → ".join(self.world.nodes[n].name for n in recovery.path)
                         self.emit(
                             "FleetMonitorAgent",
                             "CoordinatorAgent",
                             "VEHICLE_RECOVERED",
-                            f"{vehicle.callsign} resumed route -> {' -> '.join(recovery.path)}.",
+                            f"{vehicle.callsign} resumed safe route → {route_names}.",
                         )
                 continue
 
@@ -521,8 +574,7 @@ class SwarmCoordinator:
 
             while vehicle.route_progress >= 1.0 and len(vehicle.route) >= 2:
                 excess_time = (vehicle.route_progress - 1.0) * step_mins
-                arrived = vehicle.route.pop(0)
-                _ = arrived
+                vehicle.route.pop(0)
                 vehicle.current_node = vehicle.route[0]
                 if len(vehicle.route) < 2:
                     vehicle.route_progress = 0.0
@@ -534,15 +586,13 @@ class SwarmCoordinator:
                     break
                 vehicle.route_progress = excess_time / max(1.0, step_mins)
 
-            # Update interpolated GPS position
             if len(vehicle.route) >= 2:
-                n_a = self.world.nodes[vehicle.route[0]]
-                n_b = self.world.nodes[vehicle.route[1]]
-                vehicle.x = round(n_a.x + (n_b.x - n_a.x) * vehicle.route_progress, 1)
-                vehicle.y = round(n_a.y + (n_b.y - n_a.y) * vehicle.route_progress, 1)
+                vehicle.lat, vehicle.lng = self._interpolate_position(vehicle.route[0], vehicle.route[1], vehicle.route_progress)
+                vehicle.eta_minutes = remaining_eta_minutes(self.world, vehicle.route, vehicle.route_progress, vehicle.capability)
             else:
                 n_cur = self.world.nodes[vehicle.current_node]
-                vehicle.x, vehicle.y = n_cur.x, n_cur.y
+                vehicle.lat, vehicle.lng = n_cur.lat, n_cur.lng
+                vehicle.eta_minutes = 0.0
                 self._handle_waypoint_arrival(vehicle, completed_orders)
 
         return completed_orders
@@ -559,28 +609,33 @@ class SwarmCoordinator:
             if supplier and leg:
                 self._load_cargo_at_supplier(vehicle, supplier, order.supply_type, leg.quantity)
                 safe_to_target = find_safe_route(self.world, supplier.node_id, order.target_node, vehicle.capability)
+                target_name = self.world.nodes[order.target_node].name
                 if safe_to_target is None:
                     vehicle.status = VehicleStatus.STRANDED
                     vehicle.route = []
                     vehicle.pending_goal = order.target_node
+                    vehicle.eta_minutes = 0.0
                     if order.status != OrderStatus.DELIVERED:
                         order.status = OrderStatus.BLOCKED
                     self.emit(
                         "RoutingAgent",
                         "CoordinatorAgent",
                         "DELIVERY_HELD",
-                        f"{vehicle.callsign} loaded {leg.quantity}x {order.supply_type.value} at {supplier.name}, holding for safe route to {order.target_node}.",
+                        f"{vehicle.callsign} loaded {leg.quantity}x {order.supply_type.value} at {supplier.name}, holding for safe route to {target_name}.",
                     )
                     return
                 vehicle.route = safe_to_target.path
                 vehicle.pending_goal = order.target_node
                 vehicle.route_progress = 0.0
+                vehicle.eta_minutes = safe_to_target.eta_minutes
+                vehicle.route_reason = explain_route(self.world, safe_to_target, vehicle.capability)
+                order.explanation = vehicle.route_reason
                 vehicle.status = VehicleStatus.EN_ROUTE_TO_TARGET
                 self.emit(
                     "FleetMonitorAgent",
                     "CoordinatorAgent",
                     "CARGO_LOADED",
-                    f"{vehicle.callsign} loaded {leg.quantity}x {order.supply_type.value} at {supplier.name}, departing for {order.target_node}.",
+                    f"{vehicle.callsign} loaded {leg.quantity}x {order.supply_type.value} at {supplier.name}, departing for {target_name}.",
                 )
         elif vehicle.status == VehicleStatus.EN_ROUTE_TO_TARGET:
             delivered_qty = vehicle.cargo.pop(order.supply_type, 0)
@@ -595,8 +650,11 @@ class SwarmCoordinator:
             vehicle.pending_goal = None
             vehicle.route = []
             vehicle.route_progress = 0.0
+            vehicle.eta_minutes = 0.0
+            vehicle.route_reason = ""
             vehicle.status = VehicleStatus.IDLE
 
+            target_name = self.world.nodes[order.target_node].name
             if order.fulfilled_qty >= order.quantity:
                 order.status = OrderStatus.DELIVERED
                 completed_orders.append(order.id)
@@ -604,7 +662,7 @@ class SwarmCoordinator:
                     "FleetMonitorAgent",
                     "CoordinatorAgent",
                     "ORDER_DELIVERED",
-                    f"{vehicle.callsign} delivered {delivered_qty}x {order.supply_type.value} to {order.target_node}. Order {order.id} COMPLETE.",
+                    f"{vehicle.callsign} delivered {delivered_qty}x {order.supply_type.value} to {target_name}. Delivery complete.",
                     {"order_id": order.id, "delivered": order.fulfilled_qty},
                 )
             else:
@@ -612,7 +670,7 @@ class SwarmCoordinator:
                     "FleetMonitorAgent",
                     "CoordinatorAgent",
                     "LEG_DELIVERED",
-                    f"{vehicle.callsign} delivered {delivered_qty}x {order.supply_type.value} ({order.fulfilled_qty}/{order.quantity}) to {order.target_node}.",
+                    f"{vehicle.callsign} delivered {delivered_qty}x {order.supply_type.value} ({order.fulfilled_qty}/{order.quantity}) to {target_name}.",
                     {"order_id": order.id, "delivered": order.fulfilled_qty},
                 )
 
@@ -635,12 +693,11 @@ class SwarmCoordinator:
     # ------------------------------------------------------------------
     def process_natural_report(self, text: str) -> dict[str, Any]:
         """Parse free-text field reports into structured hazards and/or relief orders."""
-        # shortcut: deterministic keyword/regex NLU; swap in Gemini structured output if multi-lingual nuance needed.
+        # shortcut: deterministic keyword/regex NLU; swap in LLM structured output if multi-lingual nuance needed.
         lower = text.lower()
         actions: dict[str, Any] = {"hazards": [], "orders": []}
 
-        # 1. Detect road/bridge disruption mentions
-        block_words = ("block", "collapse", "washed out", "submerged", "impassable", "cut off", "flooded")
+        block_words = ("block", "collapse", "washed out", "submerged", "impassable", "cut off", "flooded", "crack")
         if any(w in lower for w in block_words):
             matched_edge_id: str | None = None
             for edge in self.world.edges.values():
@@ -648,9 +705,9 @@ class SwarmCoordinator:
                     matched_edge_id = edge.id
                     break
             if matched_edge_id is None:
-                if "riverbend" in lower:
+                if any(k in lower for k in ("riverbend", "prakasam", "barrage", "varadhi", "benz")):
                     matched_edge_id = "E-RIV-CROSS"
-                elif "highland" in lower:
+                elif any(k in lower for k in ("highland", "flyover", "inner ring")):
                     matched_edge_id = "E-HIGH-CROSS"
                 else:
                     for edge in self.world.edges.values():
@@ -666,19 +723,32 @@ class SwarmCoordinator:
                 )
                 actions["hazards"].append({"edge_id": matched_edge_id, **res})
 
-        # 2. Detect shelter target first (excluding generic facility words) and supply request
-        generic_words = {"east", "north", "south", "west", "shelter", "camp", "relief", "hub", "depot", "bridge"}
+        generic_words = {
+            "east", "north", "south", "west", "shelter", "camp", "relief",
+            "hub", "depot", "bridge", "high-ground", "ground", "riverbank", "triage",
+        }
         target = "SHL-DELTA"
         matched_shelter_name = ""
-        for node in self.world.nodes.values():
-            if node.kind != "shelter":
-                continue
-            node_name = node.name.lower()
-            landmarks = [w for w in node_name.split() if len(w) > 3 and w not in generic_words]
-            if node.id.lower() in lower or node_name in lower or any(w in lower for w in landmarks):
-                target = node.id
-                matched_shelter_name = node_name
-                break
+        # Legacy & Vijayawada landmark aliases
+        if "pinecrest" in lower or "enikepadu" in lower or "high-ground" in lower or "aiims" in lower:
+            target = "SHL-RIDGE"
+            matched_shelter_name = self.world.nodes[target].name.lower()
+        elif "krishnalanka" in lower or "basin" in lower:
+            target = "SHL-BASIN"
+            matched_shelter_name = self.world.nodes[target].name.lower()
+        elif "tadepalli" in lower or "undavalli" in lower or "delta" in lower:
+            target = "SHL-DELTA"
+            matched_shelter_name = self.world.nodes[target].name.lower()
+        else:
+            for node in self.world.nodes.values():
+                if node.kind != "shelter":
+                    continue
+                node_name = node.name.lower()
+                landmarks = [w for w in node_name.split() if len(w) > 3 and w not in generic_words]
+                if node.id.lower() in lower or node_name in lower or any(w in lower for w in landmarks):
+                    target = node.id
+                    matched_shelter_name = node_name
+                    break
 
         supply_text = lower.replace(matched_shelter_name, " ") if matched_shelter_name else lower
         supply_map = {
@@ -728,17 +798,27 @@ class SwarmCoordinator:
                 "CoordinatorAgent",
                 "ALL",
                 "REPORT_LOGGED",
-                f"Field note logged (no actionable route/supply pattern matched): {text}",
+                f"Field note logged: {text}",
             )
 
         return actions
 
-    def reset(self) -> None:
-        self.world = create_initial_world()
-        self._manual_blocks.clear()
+    def load_scenario(self, scenario: ScenarioType) -> None:
+        self.world = create_initial_world(scenario=scenario)
+        self._manual_blocks = {
+            e.id for e in self.world.edges.values() if e.status == RoadStatus.BLOCKED
+        }
         self._warned_shelters.clear()
-        self.emit("CoordinatorAgent", "ALL", "SIMULATION_RESET", "Scenario reset to initial regional state.")
+        label = {
+            ScenarioType.FLOOD: "Krishna River Monsoon Flood",
+            ScenarioType.CYCLONE: "Coastal Cyclone & Power Outage",
+            ScenarioType.EARTHQUAKE: "Seismic Bridge & Overpass Disruption",
+        }[scenario]
+        self.emit("CoordinatorAgent", "ALL", "SCENARIO_LOADED", f"Activated scenario: {label} (Vijayawada Region).")
         self._recompute_metrics()
+
+    def reset(self) -> None:
+        self.load_scenario(self.world.scenario)
 
     def _recompute_metrics(self) -> None:
         m = self.world.metrics

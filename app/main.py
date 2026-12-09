@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agents import SwarmCoordinator
@@ -14,23 +15,39 @@ from app.models import (
     HazardInjection,
     NaturalReportInput,
     ReliefOrderCreate,
+    ScenarioSelect,
     SurvivalGuideQuery,
     VehicleCapability,
 )
 from app.routing import find_safe_route
+from app.storage import StateStore
 from app.survival_bot import ask_survival_guide
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
 class SwarmRuntime:
-    """Thread/async-safe runtime wrapper around SwarmCoordinator with continuous background monitoring."""
+    """Async-safe runtime wrapper with continuous monitoring, SQLite persistence, and SSE versioning."""
 
     def __init__(self, tick_seconds: float = 2.0) -> None:
-        self.coordinator = SwarmCoordinator()
+        self.store = StateStore()
+        saved = self.store.load()
+        self.coordinator = SwarmCoordinator(world=saved) if saved else SwarmCoordinator()
         self.lock = asyncio.Lock()
         self.auto_monitor = True
         self.tick_seconds = tick_seconds
+        self.version = 0
+
+    def snapshot(self) -> dict[str, Any]:
+        data = self.coordinator.world.model_dump(mode="json")
+        data["auto_monitor"] = self.auto_monitor
+        data["version"] = self.version
+        return data
+
+    def persist(self, force: bool = True) -> None:
+        self.version += 1
+        if force or self.coordinator.world.metrics.tick % 5 == 0:
+            self.store.save(self.coordinator.world)
 
 
 runtime = SwarmRuntime()
@@ -42,6 +59,7 @@ async def _monitor_loop() -> None:
         if runtime.auto_monitor:
             async with runtime.lock:
                 runtime.coordinator.step(drift_weather=True)
+                runtime.persist(force=False)
 
 
 @asynccontextmanager
@@ -56,8 +74,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="AegisSwarm — Emergency Response & Logistics Swarm",
-    version="1.0.0",
+    title="AegisSwarm — Vijayawada Emergency Response & Logistics Swarm",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -70,8 +88,8 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self'; "
-        "style-src 'self'; img-src 'self' data:; "
+        "default-src 'self'; script-src 'self'; style-src 'self'; "
+        "img-src 'self' data: https://server.arcgisonline.com https://*.arcgisonline.com; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     )
     return response
@@ -87,27 +105,51 @@ async def dashboard() -> FileResponse:
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    return {"status": "ok", "auto_monitor": runtime.auto_monitor, "tick": runtime.coordinator.world.metrics.tick}
+    return {
+        "status": "ok",
+        "auto_monitor": runtime.auto_monitor,
+        "tick": runtime.coordinator.world.metrics.tick,
+        "scenario": runtime.coordinator.world.scenario.value,
+    }
 
 
 @app.get("/api/state")
 async def get_state() -> dict[str, Any]:
     async with runtime.lock:
-        data = runtime.coordinator.world.model_dump(mode="json")
-        data["auto_monitor"] = runtime.auto_monitor
-        return data
+        return runtime.snapshot()
+
+
+@app.get("/api/stream")
+async def stream_state(request: Request) -> StreamingResponse:
+    """Server-Sent Events stream pushing real-time world state updates."""
+    async def event_generator():
+        last_sent = -1
+        while True:
+            if await request.is_disconnected():
+                break
+            async with runtime.lock:
+                ver = runtime.version
+                payload = runtime.snapshot() if ver != last_sent else None
+            if payload is not None:
+                last_sent = ver
+                yield f"data: {json.dumps(payload)}\n\n"
+            await asyncio.sleep(0.8)
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
 @app.post("/api/step")
 async def step_simulation(drift_weather: bool = True) -> dict[str, Any]:
     async with runtime.lock:
         result = runtime.coordinator.step(drift_weather=drift_weather)
-        return {"step": result, "state": runtime.coordinator.world.model_dump(mode="json")}
+        runtime.persist(force=True)
+        return {"step": result, "state": runtime.snapshot()}
 
 
 @app.post("/api/monitor/toggle")
 async def toggle_monitor(enabled: bool | None = None) -> dict[str, Any]:
     runtime.auto_monitor = (not runtime.auto_monitor) if enabled is None else enabled
+    runtime.version += 1
     return {"auto_monitor": runtime.auto_monitor}
 
 
@@ -118,7 +160,8 @@ async def create_order(req: ReliefOrderCreate) -> dict[str, Any]:
             order = runtime.coordinator.submit_order(req)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return {"order": order.model_dump(mode="json"), "state": runtime.coordinator.world.model_dump(mode="json")}
+        runtime.persist(force=True)
+        return {"order": order.model_dump(mode="json"), "state": runtime.snapshot()}
 
 
 @app.post("/api/hazards")
@@ -128,14 +171,24 @@ async def inject_hazard(payload: HazardInjection) -> dict[str, Any]:
             res = runtime.coordinator.inject_hazard(payload)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return {"result": res, "state": runtime.coordinator.world.model_dump(mode="json")}
+        runtime.persist(force=True)
+        return {"result": res, "state": runtime.snapshot()}
+
+
+@app.post("/api/scenario")
+async def select_scenario(payload: ScenarioSelect) -> dict[str, Any]:
+    async with runtime.lock:
+        runtime.coordinator.load_scenario(payload.scenario)
+        runtime.persist(force=True)
+        return {"state": runtime.snapshot()}
 
 
 @app.post("/api/report")
 async def submit_natural_report(payload: NaturalReportInput) -> dict[str, Any]:
     async with runtime.lock:
         actions = runtime.coordinator.process_natural_report(payload.text)
-        return {"actions": actions, "state": runtime.coordinator.world.model_dump(mode="json")}
+        runtime.persist(force=True)
+        return {"actions": actions, "state": runtime.snapshot()}
 
 
 @app.post("/api/survival-guide")
@@ -168,4 +221,5 @@ async def preview_route(
 async def reset_world() -> dict[str, Any]:
     async with runtime.lock:
         runtime.coordinator.reset()
-        return {"state": runtime.coordinator.world.model_dump(mode="json")}
+        runtime.persist(force=True)
+        return {"state": runtime.snapshot()}

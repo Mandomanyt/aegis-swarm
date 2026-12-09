@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import math
+
 from app.models import (
     GeoNode,
     RoadEdge,
     RoadStatus,
+    ScenarioType,
     Supplier,
     SupplyType,
     Vehicle,
@@ -13,115 +16,184 @@ from app.models import (
 )
 
 
-def create_initial_world() -> WorldState:
-    """Seed a realistic river-basin disaster region with suppliers, shelters, junctions, and fleet."""
+def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Great-circle distance in kilometers between two WGS-84 coordinates."""
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return round(2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a)), 2)
+
+
+def _road_distance_km(nodes: dict[str, GeoNode], u: str, v: str, waypoints: list[tuple[float, float]]) -> float:
+    pts = [(nodes[u].lat, nodes[u].lng), *waypoints, (nodes[v].lat, nodes[v].lng)]
+    total = sum(haversine_km(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]) for i in range(len(pts) - 1))
+    return max(0.5, round(total, 2))
+
+
+def create_initial_world(scenario: ScenarioType = ScenarioType.FLOOD) -> WorldState:
+    """Seed the real Vijayawada & Krishna River disaster corridor with GPS coordinates."""
     nodes_list = [
-        GeoNode(id="HUB-CENTRAL", name="Central Command Depot", kind="hub", x=160, y=300, elevation_m=32),
-        GeoNode(id="SUP-NORTH", name="North Ridge Medical Hub", kind="supplier", x=240, y=105, elevation_m=45),
-        GeoNode(id="SUP-WEST", name="West Valley Logistics", kind="supplier", x=110, y=475, elevation_m=28),
-        GeoNode(id="SUP-SOUTH", name="South Port Warehouse", kind="supplier", x=470, y=515, elevation_m=14, flood_prone=True),
-        GeoNode(id="JCT-HIGHPASS", name="Highland Overpass", kind="junction", x=430, y=120, elevation_m=52),
-        GeoNode(id="JCT-RIVER", name="Riverbend Bridge", kind="junction", x=440, y=310, elevation_m=6, flood_prone=True),
-        GeoNode(id="JCT-CROSS", name="East Crossroad", kind="junction", x=650, y=280, elevation_m=18),
-        GeoNode(id="SHL-BASIN", name="East Basin Shelter", kind="shelter", x=840, y=155, elevation_m=9, flood_prone=True),
-        GeoNode(id="SHL-DELTA", name="Delta Relief Camp", kind="shelter", x=865, y=425, elevation_m=5, flood_prone=True),
-        GeoNode(id="SHL-RIDGE", name="Pinecrest Triage", kind="shelter", x=680, y=95, elevation_m=48),
+        GeoNode(id="HUB-CENTRAL", name="Governorpet Command Hub", kind="hub", lat=16.5128, lng=80.6295, elevation_m=21),
+        GeoNode(id="SUP-NORTH", name="Gunadala Medical Depot", kind="supplier", lat=16.5262, lng=80.6685, elevation_m=38),
+        GeoNode(id="SUP-WEST", name="Ibrahimpatnam Logistics", kind="supplier", lat=16.5640, lng=80.5325, elevation_m=29),
+        GeoNode(id="SUP-SOUTH", name="Mangalagiri Warehouse", kind="supplier", lat=16.4360, lng=80.5625, elevation_m=24),
+        GeoNode(id="JCT-HIGHPASS", name="Inner Ring NH-16 Flyover", kind="junction", lat=16.5445, lng=80.6310, elevation_m=35),
+        GeoNode(id="JCT-RIVER", name="Prakasam Barrage Crossing", kind="junction", lat=16.5055, lng=80.6052, elevation_m=10, flood_prone=True),
+        GeoNode(id="JCT-CROSS", name="Benz Circle NH-16", kind="junction", lat=16.4970, lng=80.6540, elevation_m=19),
+        GeoNode(id="SHL-BASIN", name="Krishnalanka Relief Camp", kind="shelter", lat=16.4925, lng=80.6275, elevation_m=9, flood_prone=True),
+        GeoNode(id="SHL-DELTA", name="Tadepalli Riverbank Shelter", kind="shelter", lat=16.4730, lng=80.6040, elevation_m=11, flood_prone=True),
+        GeoNode(id="SHL-RIDGE", name="Enikepadu High-Ground Triage", kind="shelter", lat=16.5240, lng=80.6960, elevation_m=46),
     ]
     nodes = {n.id: n for n in nodes_list}
 
+    def edge(
+        eid: str,
+        u: str,
+        v: str,
+        speed: float = 48.0,
+        status: RoadStatus = RoadStatus.CLEAR,
+        hazard: float = 0.0,
+        all_weather: bool = False,
+        reason: str = "",
+        waypoints: list[tuple[float, float]] | None = None,
+    ) -> RoadEdge:
+        wps = waypoints or []
+        return RoadEdge(
+            id=eid,
+            from_node=u,
+            to_node=v,
+            distance_km=_road_distance_km(nodes, u, v, wps),
+            base_speed_kmh=speed,
+            status=status,
+            hazard_level=hazard,
+            requires_all_weather=all_weather,
+            reason=reason,
+            waypoints=wps,
+        )
+
     edges_list = [
-        RoadEdge(id="E-HUB-SUPN", from_node="HUB-CENTRAL", to_node="SUP-NORTH", distance_km=14, base_speed_kmh=55),
-        RoadEdge(id="E-HUB-SUPW", from_node="HUB-CENTRAL", to_node="SUP-WEST", distance_km=13, base_speed_kmh=55),
-        RoadEdge(id="E-HUB-RIV", from_node="HUB-CENTRAL", to_node="JCT-RIVER", distance_km=18, base_speed_kmh=50),
-        RoadEdge(id="E-SUPN-HIGH", from_node="SUP-NORTH", to_node="JCT-HIGHPASS", distance_km=15, base_speed_kmh=60),
-        RoadEdge(id="E-SUPN-RIV", from_node="SUP-NORTH", to_node="JCT-RIVER", distance_km=20, base_speed_kmh=45),
-        RoadEdge(id="E-SUPW-SUPS", from_node="SUP-WEST", to_node="SUP-SOUTH", distance_km=24, base_speed_kmh=50),
-        RoadEdge(id="E-SUPW-RIV", from_node="SUP-WEST", to_node="JCT-RIVER", distance_km=22, base_speed_kmh=45),
-        RoadEdge(id="E-SUPS-RIV", from_node="SUP-SOUTH", to_node="JCT-RIVER", distance_km=15, base_speed_kmh=45),
-        RoadEdge(id="E-SUPS-DELTA", from_node="SUP-SOUTH", to_node="SHL-DELTA", distance_km=29, base_speed_kmh=45),
-        RoadEdge(
-            id="E-RIV-CROSS",
-            from_node="JCT-RIVER",
-            to_node="JCT-CROSS",
-            distance_km=14,
-            base_speed_kmh=55,
+        edge("E-HUB-SUPN", "HUB-CENTRAL", "SUP-NORTH", speed=46, waypoints=[(16.5190, 80.6480)]),
+        edge("E-HUB-SUPW", "HUB-CENTRAL", "SUP-WEST", speed=54, waypoints=[(16.5310, 80.5850)]),
+        edge("E-HUB-RIV", "HUB-CENTRAL", "JCT-RIVER", speed=44, waypoints=[(16.5095, 80.6165)]),
+        edge("E-SUPN-HIGH", "SUP-NORTH", "JCT-HIGHPASS", speed=55, waypoints=[(16.5380, 80.6520)]),
+        edge("E-SUPN-RIV", "SUP-NORTH", "JCT-RIVER", speed=42, waypoints=[(16.5180, 80.6350)]),
+        edge("E-SUPW-SUPS", "SUP-WEST", "SUP-SOUTH", speed=52, waypoints=[(16.5020, 80.5410)]),
+        edge("E-SUPW-RIV", "SUP-WEST", "JCT-RIVER", speed=48, waypoints=[(16.5340, 80.5730)]),
+        edge("E-SUPS-RIV", "SUP-SOUTH", "JCT-RIVER", speed=46, waypoints=[(16.4720, 80.5830)]),
+        edge("E-SUPS-DELTA", "SUP-SOUTH", "SHL-DELTA", speed=45, waypoints=[(16.4560, 80.5850)]),
+        edge(
+            "E-RIV-CROSS",
+            "JCT-RIVER",
+            "JCT-CROSS",
+            speed=46,
             status=RoadStatus.DEGRADED,
-            hazard_level=0.55,
-            requires_all_weather=True,
-            reason="Rising river level over bridge deck",
+            hazard=0.42,
+            all_weather=True,
+            reason="Rising Krishna River water across Kanaka Durga Varadhi approach",
+            waypoints=[(16.4985, 80.6290)],
         ),
-        RoadEdge(id="E-HIGH-RIDGE", from_node="JCT-HIGHPASS", to_node="SHL-RIDGE", distance_km=17, base_speed_kmh=55),
-        RoadEdge(id="E-HIGH-CROSS", from_node="JCT-HIGHPASS", to_node="JCT-CROSS", distance_km=22, base_speed_kmh=50),
-        RoadEdge(id="E-RIDGE-BASIN", from_node="SHL-RIDGE", to_node="SHL-BASIN", distance_km=16, base_speed_kmh=45),
-        RoadEdge(id="E-CROSS-BASIN", from_node="JCT-CROSS", to_node="SHL-BASIN", distance_km=16, base_speed_kmh=50),
-        RoadEdge(id="E-CROSS-DELTA", from_node="JCT-CROSS", to_node="SHL-DELTA", distance_km=19, base_speed_kmh=45),
+        edge("E-HIGH-RIDGE", "JCT-HIGHPASS", "SHL-RIDGE", speed=58, waypoints=[(16.5410, 80.6690)]),
+        edge("E-HIGH-CROSS", "JCT-HIGHPASS", "JCT-CROSS", speed=52, waypoints=[(16.5230, 80.6470)]),
+        edge("E-RIDGE-BASIN", "SHL-RIDGE", "SHL-BASIN", speed=48, waypoints=[(16.5070, 80.6650)]),
+        edge("E-CROSS-BASIN", "JCT-CROSS", "SHL-BASIN", speed=42, waypoints=[(16.4945, 80.6410)]),
+        edge("E-CROSS-DELTA", "JCT-CROSS", "SHL-DELTA", speed=46, waypoints=[(16.4840, 80.6270)]),
     ]
     edges = {e.id: e for e in edges_list}
 
-    weather_zones = {
-        "WZ-RIVER": WeatherZone(
-            id="WZ-RIVER",
-            name="Central River Storm Cell",
-            center_x=475,
-            center_y=305,
-            radius=130,
-            rainfall_mmh=44.0,
-            wind_kmh=38.0,
-            flood_depth_m=0.45,
-            severity=0.37,
-        ),
-        "WZ-DELTA": WeatherZone(
-            id="WZ-DELTA",
-            name="Coastal Delta Storm Band",
-            center_x=800,
-            center_y=415,
-            radius=125,
-            rainfall_mmh=38.0,
-            wind_kmh=58.0,
-            flood_depth_m=0.25,
-            severity=0.35,
-        ),
-    }
+    if scenario == ScenarioType.CYCLONE:
+        weather_zones = {
+            "WZ-RIVER": WeatherZone(
+                id="WZ-RIVER",
+                name="Krishna Gale & Surge Cell",
+                center_lat=16.5010,
+                center_lng=80.6250,
+                radius_km=3.2,
+                rainfall_mmh=88.0,
+                wind_kmh=92.0,
+                flood_depth_m=0.85,
+                severity=0.72,
+            ),
+            "WZ-DELTA": WeatherZone(
+                id="WZ-DELTA",
+                name="Coastal Cyclone Outer Band",
+                center_lat=16.4760,
+                center_lng=80.6180,
+                radius_km=3.8,
+                rainfall_mmh=74.0,
+                wind_kmh=84.0,
+                flood_depth_m=0.55,
+                severity=0.62,
+            ),
+        }
+    elif scenario == ScenarioType.EARTHQUAKE:
+        weather_zones = {
+            "WZ-RIVER": WeatherZone(
+                id="WZ-RIVER",
+                name="Barrage Structural Assessment Zone",
+                center_lat=16.5055,
+                center_lng=80.6052,
+                radius_km=2.2,
+                rainfall_mmh=12.0,
+                wind_kmh=16.0,
+                flood_depth_m=0.10,
+                severity=0.15,
+            ),
+        }
+        edges["E-RIV-CROSS"].status = RoadStatus.BLOCKED
+        edges["E-RIV-CROSS"].hazard_level = 1.0
+        edges["E-RIV-CROSS"].reason = "Structural bridge crack after seismic tremor"
+        edges["E-HIGH-CROSS"].status = RoadStatus.DEGRADED
+        edges["E-HIGH-CROSS"].hazard_level = 0.55
+        edges["E-HIGH-CROSS"].requires_all_weather = True
+        edges["E-HIGH-CROSS"].reason = "Debris clearance along NH-16 overpass"
+    else:
+        weather_zones = {
+            "WZ-RIVER": WeatherZone(
+                id="WZ-RIVER",
+                name="Prakasam Barrage Flood Cell",
+                center_lat=16.5055,
+                center_lng=80.6052,
+                radius_km=1.45,
+                rainfall_mmh=44.0,
+                wind_kmh=34.0,
+                flood_depth_m=0.42,
+                severity=0.36,
+            ),
+            "WZ-DELTA": WeatherZone(
+                id="WZ-DELTA",
+                name="Tadepalli Lowland Storm Band",
+                center_lat=16.4730,
+                center_lng=80.6040,
+                radius_km=1.35,
+                rainfall_mmh=30.0,
+                wind_kmh=28.0,
+                flood_depth_m=0.20,
+                severity=0.25,
+            ),
+        }
 
     suppliers = {
         "SUP-NORTH": Supplier(
             id="SUP-NORTH",
-            name="North Ridge Medical Hub",
+            name="Gunadala Medical Depot",
             node_id="SUP-NORTH",
-            inventory={
-                SupplyType.MEDICAL: 180,
-                SupplyType.WATER: 250,
-                SupplyType.FOOD: 120,
-                SupplyType.POWER: 30,
-            },
+            inventory={SupplyType.MEDICAL: 180, SupplyType.WATER: 250, SupplyType.FOOD: 120, SupplyType.POWER: 30},
         ),
         "SUP-WEST": Supplier(
             id="SUP-WEST",
-            name="West Valley Logistics",
+            name="Ibrahimpatnam Logistics",
             node_id="SUP-WEST",
-            inventory={
-                SupplyType.WATER: 500,
-                SupplyType.FOOD: 420,
-                SupplyType.SHELTER: 160,
-                SupplyType.POWER: 45,
-            },
+            inventory={SupplyType.WATER: 500, SupplyType.FOOD: 420, SupplyType.SHELTER: 160, SupplyType.POWER: 45},
         ),
         "SUP-SOUTH": Supplier(
             id="SUP-SOUTH",
-            name="South Port Warehouse",
+            name="Mangalagiri Warehouse",
             node_id="SUP-SOUTH",
-            inventory={
-                SupplyType.WATER: 400,
-                SupplyType.FOOD: 300,
-                SupplyType.MEDICAL: 90,
-                SupplyType.SHELTER: 220,
-            },
+            inventory={SupplyType.WATER: 400, SupplyType.FOOD: 300, SupplyType.MEDICAL: 90, SupplyType.SHELTER: 220},
         ),
     }
-
-    def pos(node_id: str) -> tuple[float, float]:
-        n = nodes[node_id]
-        return n.x, n.y
 
     vehicles = {
         "VEH-1": Vehicle(
@@ -130,8 +202,8 @@ def create_initial_world() -> WorldState:
             capability=VehicleCapability.OFFROAD_4X4,
             capacity_units=120,
             current_node="HUB-CENTRAL",
-            x=pos("HUB-CENTRAL")[0],
-            y=pos("HUB-CENTRAL")[1],
+            lat=nodes["HUB-CENTRAL"].lat,
+            lng=nodes["HUB-CENTRAL"].lng,
         ),
         "VEH-2": Vehicle(
             id="VEH-2",
@@ -139,8 +211,8 @@ def create_initial_world() -> WorldState:
             capability=VehicleCapability.STANDARD,
             capacity_units=220,
             current_node="SUP-WEST",
-            x=pos("SUP-WEST")[0],
-            y=pos("SUP-WEST")[1],
+            lat=nodes["SUP-WEST"].lat,
+            lng=nodes["SUP-WEST"].lng,
         ),
         "VEH-3": Vehicle(
             id="VEH-3",
@@ -148,8 +220,8 @@ def create_initial_world() -> WorldState:
             capability=VehicleCapability.AMPHIBIOUS,
             capacity_units=100,
             current_node="SUP-SOUTH",
-            x=pos("SUP-SOUTH")[0],
-            y=pos("SUP-SOUTH")[1],
+            lat=nodes["SUP-SOUTH"].lat,
+            lng=nodes["SUP-SOUTH"].lng,
         ),
         "VEH-4": Vehicle(
             id="VEH-4",
@@ -157,12 +229,13 @@ def create_initial_world() -> WorldState:
             capability=VehicleCapability.OFFROAD_4X4,
             capacity_units=140,
             current_node="SUP-NORTH",
-            x=pos("SUP-NORTH")[0],
-            y=pos("SUP-NORTH")[1],
+            lat=nodes["SUP-NORTH"].lat,
+            lng=nodes["SUP-NORTH"].lng,
         ),
     }
 
     return WorldState(
+        scenario=scenario,
         nodes=nodes,
         edges=edges,
         weather_zones=weather_zones,

@@ -1,7 +1,15 @@
 let initializedSelects = false;
 let bannerTimer = null;
 let lastState = null;
-let selectedTarget = null; // { kind: "node" | "edge", id: string }
+
+let map = null;
+let layers = {
+  zones: null,
+  edges: null,
+  convoys: null,
+  nodes: null,
+  vehicles: null,
+};
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"'`]/g, (ch) => ({
@@ -62,7 +70,7 @@ function humanVehicleStatus(status) {
     en_route_to_supplier: "Picking Up",
     en_route_to_target: "Delivering",
     delivered: "Delivered",
-    stranded: "Held / Stranded",
+    stranded: "Held",
   })[status] || status;
 }
 
@@ -79,6 +87,31 @@ function formatSimMinutes(mins) {
   const h = Math.floor(mins / 60);
   const rem = mins % 60;
   return `+${h}h ${rem}m`;
+}
+
+let mapFitted = false;
+
+function initLeafletMap(state) {
+  if (map || typeof L === "undefined") return;
+  map = L.map("leafletMap", { zoomControl: true }).setView([16.504, 80.616], 11);
+  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+    attribution: "Tiles &copy; Esri &mdash; Source: Esri, HERE, Garmin, OpenStreetMap contributors",
+    maxZoom: 18,
+  }).addTo(map);
+
+  layers.zones = L.layerGroup().addTo(map);
+  layers.edges = L.layerGroup().addTo(map);
+  layers.convoys = L.layerGroup().addTo(map);
+  layers.nodes = L.layerGroup().addTo(map);
+  layers.vehicles = L.layerGroup().addTo(map);
+
+  if (state && !mapFitted) {
+    const pts = Object.values(state.nodes).map((n) => [Number(n.lat), Number(n.lng)]);
+    if (pts.length) {
+      map.fitBounds(pts, { padding: [46, 56] });
+      mapFitted = true;
+    }
+  }
 }
 
 function populateDropdowns(state) {
@@ -108,95 +141,25 @@ function buildSituationText(state) {
     const v = activeVehs[0];
     const order = state.orders[v.assigned_order_id];
     const dest = order ? state.nodes[order.target_node]?.name : v.route[v.route.length - 1];
-    const bypass = blocked.length ? ` (detouring around ${blocked.length} closed corridor${blocked.length > 1 ? "s" : ""})` : "";
+    const bypass = blocked.length ? ` (avoiding ${blocked.length} closed road${blocked.length > 1 ? "s" : ""})` : "";
     const qtyLabel = order ? `${order.quantity}x ${order.supply_type}` : "relief supplies";
-    return `${v.callsign} is ${v.status === "en_route_to_target" ? "delivering" : "picking up"} ${qtyLabel} for ${dest}${bypass}.`;
+    return `${v.callsign} is ${v.status === "en_route_to_target" ? "delivering" : "loading"} ${qtyLabel} for ${dest} · ETA ${Number(v.eta_minutes)}m${bypass}.`;
   }
   if (blocked.length > 0) {
-    return `${blocked.length} road${blocked.length > 1 ? "s are" : " is"} closed by floodwater. Click "1. Dispatch Aid" or any shelter to route around closures.`;
+    return `${blocked.length} road${blocked.length > 1 ? "s are" : " is"} closed in Vijayawada. Click "1. Dispatch Aid" or any shelter on the map to route around closures.`;
   }
-  return `All corridors monitored. Click "1. Dispatch Aid" or click any shelter/road on the map.`;
-}
-
-function curvePathAndMid(a, b, edgeId) {
-  const x1 = Number(a.x);
-  const y1 = Number(a.y);
-  const x2 = Number(b.x);
-  const y2 = Number(b.y);
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len = Math.hypot(dx, dy) || 1;
-  // Deterministic gentle bend so roads feel organic instead of ruler lines
-  const sign = (edgeId.charCodeAt(edgeId.length - 1) % 2 === 0) ? 1 : -1;
-  const offset = Math.min(20, len * 0.08) * sign;
-  const cx = (x1 + x2) / 2 - (dy / len) * offset;
-  const cy = (y1 + y2) / 2 + (dx / len) * offset;
-  const mx = 0.25 * x1 + 0.5 * cx + 0.25 * x2;
-  const my = 0.25 * y1 + 0.5 * cy + 0.25 * y2;
-  return { d: `M ${x1} ${y1} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${x2} ${y2}`, mx, my };
-}
-
-function renderInspector(state) {
-  const box = document.getElementById("mapInspector");
-  if (!selectedTarget) {
-    box.hidden = true;
-    return;
-  }
-  if (selectedTarget.kind === "node") {
-    const n = state.nodes[selectedTarget.id];
-    if (!n) { box.hidden = true; return; }
-    let details = `${escapeHtml(n.kind.toUpperCase())} · Elevation ${Number(n.elevation_m)}m${n.flood_prone ? " · Flood-prone" : " · High ground"}`;
-    let actionsHtml = "";
-    if (n.kind === "shelter") {
-      actionsHtml = `
-        <button type="button" class="btn btn-xs btn-primary" data-insp-dispatch="${escapeHtml(n.id)}" data-supply="medical">Send 80 Medical</button>
-        <button type="button" class="btn btn-xs" data-insp-dispatch="${escapeHtml(n.id)}" data-supply="water">Send 80 Water</button>
-      `;
-    } else if (n.kind === "supplier" && state.suppliers[n.id]) {
-      const sup = state.suppliers[n.id];
-      const items = Object.entries(sup.inventory)
-        .map(([k, v]) => `${escapeHtml(k)}: ${Number(v) - Number(sup.reserved[k] || 0)}`)
-        .join(" · ");
-      details = items;
-    }
-    box.innerHTML = `
-      <div class="insp-head">
-        <span>${escapeHtml(n.name)}</span>
-        <button type="button" class="insp-close" id="inspCloseBtn" aria-label="Close inspector">×</button>
-      </div>
-      <div class="muted">${details}</div>
-      ${actionsHtml ? `<div class="insp-actions">${actionsHtml}</div>` : ""}
-    `;
-    box.hidden = false;
-    return;
-  }
-
-  const e = state.edges[selectedTarget.id];
-  if (!e) { box.hidden = true; return; }
-  const aName = state.nodes[e.from_node]?.name || e.from_node;
-  const bName = state.nodes[e.to_node]?.name || e.to_node;
-  const isBlocked = e.status === "blocked";
-  box.innerHTML = `
-    <div class="insp-head">
-      <span>${escapeHtml(aName)} ↔ ${escapeHtml(bName)}</span>
-      <button type="button" class="insp-close" id="inspCloseBtn" aria-label="Close inspector">×</button>
-    </div>
-    <div class="muted">${Number(e.distance_km)}km · Status: <strong>${escapeHtml(e.status.toUpperCase())}</strong>${e.reason ? " · " + escapeHtml(e.reason) : ""}</div>
-    <div class="insp-actions">
-      <button type="button" class="btn btn-xs ${isBlocked ? "btn-primary" : "btn-warn"}" data-insp-edge="${escapeHtml(e.id)}" data-block="${isBlocked ? "false" : "true"}">
-        ${isBlocked ? "Reopen Corridor" : "Close Corridor"}
-      </button>
-    </div>
-  `;
-  box.hidden = false;
+  return `All corridors monitored across Vijayawada. Click "1. Dispatch Aid" or click any shelter/road on the map.`;
 }
 
 function renderState(state) {
   lastState = state;
+  initLeafletMap(state);
   populateDropdowns(state);
   const m = state.metrics;
 
+  document.getElementById("scenarioSelect").value = state.scenario || "flood";
   document.getElementById("simTimeLabel").textContent = `Sim ${formatSimMinutes(m.tick * 4)} · Click map to inspect`;
+
   const monBtn = document.getElementById("toggleMonitorBtn");
   document.getElementById("monitorLabel").textContent = state.auto_monitor ? "LIVE" : "PAUSED";
   monBtn.className = state.auto_monitor ? "btn btn-live" : "btn btn-live paused";
@@ -229,9 +192,18 @@ function renderState(state) {
   }
 
   document.getElementById("situationText").textContent = buildSituationText(state);
+  const explainEl = document.getElementById("explainText");
+  const activeVeh = Object.values(state.vehicles).find((v) => v.route_reason);
+  const recentOrder = Object.values(state.orders).slice(-1)[0];
+  const whyText = activeVeh?.route_reason || recentOrder?.explanation || "";
+  if (whyText) {
+    explainEl.textContent = `AI Decision: ${whyText}`;
+    explainEl.hidden = false;
+  } else {
+    explainEl.hidden = true;
+  }
 
-  renderMap(state);
-  renderInspector(state);
+  renderLeafletMap(state);
   renderAgentCards(state);
   renderMessages(state);
   renderOrders(state);
@@ -240,130 +212,170 @@ function renderState(state) {
   renderRoads(state);
 }
 
-function renderMap(state) {
-  const svg = document.getElementById("mapSvg");
-  const activePairs = new Set();
-  const directedRoutes = [];
+function edgeCoordinates(state, edge, reverse = false) {
+  const a = state.nodes[edge.from_node];
+  const b = state.nodes[edge.to_node];
+  const pts = [[Number(a.lat), Number(a.lng)], ...(edge.waypoints || []), [Number(b.lat), Number(b.lng)]];
+  return reverse ? pts.reverse() : pts;
+}
 
+function renderLeafletMap(state) {
+  if (!map) return;
+  layers.zones.clearLayers();
+  layers.edges.clearLayers();
+  layers.convoys.clearLayers();
+  layers.nodes.clearLayers();
+  layers.vehicles.clearLayers();
+
+  // 1. Storm / Flood Radar Zones
+  Object.values(state.weather_zones).forEach((z) => {
+    const circle = L.circle([Number(z.center_lat), Number(z.center_lng)], {
+      radius: Number(z.radius_km) * 1000,
+      color: "#7c3aed",
+      weight: 1.5,
+      dashArray: "6 4",
+      fillColor: "#8b5cf6",
+      fillOpacity: 0.12 + Number(z.severity) * 0.16,
+    });
+    circle.bindTooltip(`${escapeHtml(z.name)}: ${Number(z.rainfall_mmh)}mm/h rain, ${Number(z.flood_depth_m)}m flood`);
+    circle.addTo(layers.zones);
+  });
+
+  // 2. Road Corridors with Casings & Clickable Popups
+  const activePairs = new Set();
+  const directedSegments = [];
   Object.values(state.vehicles).forEach((v) => {
     for (let i = 0; i < v.route.length - 1; i++) {
       activePairs.add(`${v.route[i]}|${v.route[i + 1]}`);
       activePairs.add(`${v.route[i + 1]}|${v.route[i]}`);
-      directedRoutes.push([v.route[i], v.route[i + 1]]);
+      directedSegments.push([v.route[i], v.route[i + 1]]);
     }
   });
 
-  const defs = `
-    <defs>
-      <pattern id="mapGrid" width="40" height="40" patternUnits="userSpaceOnUse">
-        <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#e2e8f0" stroke-width="0.7" opacity="0.65" />
-      </pattern>
-      <marker id="arrowBlue" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0284c7" />
-      </marker>
-    </defs>
-  `;
-
-  const terrainLayer = `
-    <rect width="960" height="580" fill="#f5f8fc" />
-    <rect width="960" height="580" fill="url(#mapGrid)" />
-    <ellipse cx="470" cy="110" rx="280" ry="90" fill="#ecfdf5" opacity="0.75" />
-    <path d="M 0 365 Q 250 320 450 315 T 960 245" fill="none" stroke="#bae6fd" stroke-width="34" stroke-linecap="round" opacity="0.55" />
-    <path d="M 0 365 Q 250 320 450 315 T 960 245" fill="none" stroke="#7dd3fc" stroke-width="18" stroke-linecap="round" opacity="0.65" />
-    <text x="80" y="340" fill="#0369a1" font-size="10" font-weight="600" opacity="0.65">CENTRAL RIVER BASIN</text>
-    <text x="455" y="55" fill="#047857" font-size="10" font-weight="600" opacity="0.65">HIGHLAND RIDGE (SAFE ELEVATION)</text>
-  `;
-
-  const zonesSvg = Object.values(state.weather_zones).map((z) => `
-    <g>
-      <title>${escapeHtml(z.name)}: ${Number(z.rainfall_mmh)}mm/h rain, ${Number(z.flood_depth_m)}m flood</title>
-      <circle cx="${Number(z.center_x)}" cy="${Number(z.center_y)}" r="${Number(z.radius)}"
-        fill="rgba(139,92,246,${0.08 + Number(z.severity) * 0.14})"
-        stroke="#7c3aed" stroke-width="1.5" stroke-dasharray="6 4" stroke-opacity="0.65" />
-      <text x="${Number(z.center_x)}" y="${Number(z.center_y) - Number(z.radius) - 7}" text-anchor="middle"
-        fill="#5b21b6" font-size="10.5" font-weight="700" stroke="#f5f8fc" stroke-width="4" paint-order="stroke">
-        ${escapeHtml(z.name)} (${Number(z.flood_depth_m)}m)
-      </text>
-    </g>
-  `).join("");
-
-  const edgesSvg = Object.values(state.edges).map((e) => {
+  Object.values(state.edges).forEach((e) => {
     const a = state.nodes[e.from_node];
     const b = state.nodes[e.to_node];
+    const latlngs = edgeCoordinates(state, e);
     const active = activePairs.has(`${e.from_node}|${e.to_node}`);
-    const { d, mx, my } = curvePathAndMid(a, b, e.id);
     let color = "#10b981";
     if (e.status === "degraded") color = "#f59e0b";
     if (e.status === "blocked") color = "#ef4444";
-    const dash = e.status === "blocked" ? 'stroke-dasharray="7 5"' : (e.status === "degraded" ? 'stroke-dasharray="10 4"' : "");
-    const closureMark = e.status === "blocked" ? `
-      <circle cx="${mx}" cy="${my}" r="9" fill="#fee2e2" stroke="#dc2626" stroke-width="1.8" />
-      <path d="M ${mx - 3.5} ${my - 3.5} L ${mx + 3.5} ${my + 3.5} M ${mx + 3.5} ${my - 3.5} L ${mx - 3.5} ${my + 3.5}" stroke="#dc2626" stroke-width="2" stroke-linecap="round" />
-    ` : "";
-    return `
-      <g class="map-clickable" data-edge-id="${escapeHtml(e.id)}" tabindex="0" role="button" aria-label="Corridor ${escapeHtml(a.name)} to ${escapeHtml(b.name)}, ${escapeHtml(e.status)}">
-        <title>${escapeHtml(a.name)} ↔ ${escapeHtml(b.name)} (${Number(e.distance_km)}km, ${escapeHtml(e.status)})${e.reason ? " — " + escapeHtml(e.reason) : ""}</title>
-        <path d="${d}" fill="none" stroke="transparent" stroke-width="14" />
-        <path d="${d}" fill="none" stroke="#ffffff" stroke-width="${active ? 8 : 6}" stroke-linecap="round" opacity="0.9" />
-        <path d="${d}" fill="none" stroke="${active ? "#0284c7" : color}" stroke-width="${active ? 3.8 : 2.8}" stroke-linecap="round" ${dash} />
-        ${closureMark}
-      </g>
+
+    L.polyline(latlngs, {
+      color: "#ffffff",
+      weight: active ? 8 : 6,
+      opacity: 0.9,
+    }).addTo(layers.edges);
+
+    const roadLine = L.polyline(latlngs, {
+      color: active ? "#0284c7" : color,
+      weight: active ? 4.5 : 3.2,
+      dashArray: e.status === "blocked" ? "7 6" : (e.status === "degraded" ? "10 4" : null),
+    }).addTo(layers.edges);
+
+    const isBlocked = e.status === "blocked";
+    const popupHtml = `
+      <div class="popup-title">${escapeHtml(a.name)} ↔ ${escapeHtml(b.name)}</div>
+      <div class="popup-meta">${Number(e.distance_km)} km · Status: <strong>${escapeHtml(e.status.toUpperCase())}</strong>${e.reason ? `<br>${escapeHtml(e.reason)}` : ""}</div>
+      <div class="popup-actions">
+        <button type="button" class="btn btn-xs ${isBlocked ? "btn-primary" : "btn-warn"}" data-insp-edge="${escapeHtml(e.id)}" data-block="${isBlocked ? "false" : "true"}">
+          ${isBlocked ? "Reopen Corridor" : "Close Corridor"}
+        </button>
+      </div>
     `;
-  }).join("");
+    roadLine.bindPopup(popupHtml);
 
-  const convoyOverlaySvg = directedRoutes.map(([fromId, toId]) => {
-    const a = state.nodes[fromId];
-    const b = state.nodes[toId];
-    const edge = Object.values(state.edges).find(
-      (ed) => (ed.from_node === fromId && ed.to_node === toId) || (ed.from_node === toId && ed.to_node === fromId)
-    );
-    if (!a || !b || !edge) return "";
-    const { d } = curvePathAndMid(a, b, edge.id);
-    const reverseD = edge.from_node === fromId ? d : curvePathAndMid(b, a, edge.id).d;
-    return `<path d="${reverseD}" fill="none" stroke="#38bdf8" stroke-width="3.5" class="convoy-pulse" marker-end="url(#arrowBlue)" />`;
-  }).join("");
-
-  const nodesSvg = Object.values(state.nodes).map((n) => {
-    let shape = "";
-    if (n.kind === "supplier") {
-      shape = `
-        <rect x="${Number(n.x) - 10}" y="${Number(n.y) - 10}" width="20" height="20" rx="5" fill="#0284c7" stroke="#ffffff" stroke-width="2.2" />
-        <path d="M ${Number(n.x) - 4} ${Number(n.y) - 1} h 8 M ${Number(n.x) - 4} ${Number(n.y) + 3} h 8" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" />
-      `;
-    } else if (n.kind === "shelter") {
-      shape = `
-        <circle cx="${Number(n.x)}" cy="${Number(n.y)}" r="12" fill="#e11d48" stroke="#ffffff" stroke-width="2.2" />
-        <path d="M ${Number(n.x) - 4.5} ${Number(n.y)} h 9 M ${Number(n.x)} ${Number(n.y) - 4.5} v 9" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" />
-      `;
-    } else if (n.kind === "hub") {
-      shape = `<polygon points="${Number(n.x)},${Number(n.y) - 12} ${Number(n.x) + 12},${Number(n.y)} ${Number(n.x)},${Number(n.y) + 12} ${Number(n.x) - 12},${Number(n.y)}" fill="#6d28d9" stroke="#ffffff" stroke-width="2.2" />`;
-    } else {
-      shape = `<circle cx="${Number(n.x)}" cy="${Number(n.y)}" r="6.5" fill="#475569" stroke="#ffffff" stroke-width="2" />`;
+    if (isBlocked) {
+      const mid = latlngs[Math.floor(latlngs.length / 2)];
+      const badge = L.marker(mid, {
+        icon: L.divIcon({
+          className: "",
+          html: `<div class="closure-badge" title="Closed: ${escapeHtml(a.name)} ↔ ${escapeHtml(b.name)}">✕</div>`,
+          iconSize: [22, 22],
+          iconAnchor: [11, 11],
+        }),
+      });
+      badge.bindPopup(popupHtml);
+      badge.addTo(layers.edges);
     }
-    const labelY = Number(n.y) + (n.kind === "junction" ? 19 : 25);
-    return `
-      <g class="map-clickable" data-node-id="${escapeHtml(n.id)}" tabindex="0" role="button" aria-label="${escapeHtml(n.name)} (${escapeHtml(n.kind)})">
-        <title>Click to inspect ${escapeHtml(n.name)} (${escapeHtml(n.kind)}, ${Number(n.elevation_m)}m)</title>
-        ${shape}
-        <text x="${Number(n.x)}" y="${labelY}" text-anchor="middle"
-          fill="#0f172a" font-size="11" font-weight="700" stroke="#f5f8fc" stroke-width="4" paint-order="stroke">${escapeHtml(n.name)}</text>
-      </g>
-    `;
-  }).join("");
+  });
 
-  const vehiclesSvg = Object.values(state.vehicles).map((v) => {
-    const color = v.status === "stranded" ? "#dc2626" : (v.status === "idle" ? "#475569" : "#0284c7");
-    const yOffset = v.status === "idle" ? -24 : -18;
-    return `
-      <g transform="translate(${Number(v.x)}, ${Number(v.y) + yOffset})">
-        <title>${escapeHtml(v.callsign)} (${escapeHtml(humanCapability(v.capability))}) · ${escapeHtml(humanVehicleStatus(v.status))}</title>
-        <rect x="-44" y="-11" width="88" height="20" rx="10" fill="${color}" stroke="#ffffff" stroke-width="2" />
-        <text x="0" y="3" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="700">${escapeHtml(v.callsign)}</text>
-      </g>
-    `;
-  }).join("");
+  // 3. Active Animated Convoy Paths
+  directedSegments.forEach(([u, v]) => {
+    const edge = Object.values(state.edges).find(
+      (ed) => (ed.from_node === u && ed.to_node === v) || (ed.from_node === v && ed.to_node === u)
+    );
+    if (!edge) return;
+    const pts = edgeCoordinates(state, edge, edge.from_node !== u);
+    L.polyline(pts, {
+      color: "#38bdf8",
+      weight: 4,
+      className: "convoy-pulse",
+    }).addTo(layers.convoys);
+  });
 
-  svg.innerHTML = defs + terrainLayer + zonesSvg + edgesSvg + convoyOverlaySvg + nodesSvg + vehiclesSvg;
+  // 4. GeoNodes (Shelters, Depots, Hub, Junctions)
+  Object.values(state.nodes).forEach((n) => {
+    let iconInner = "";
+    if (n.kind === "shelter") iconInner = `<div class="geo-dot shelter">+</div>`;
+    else if (n.kind === "supplier") iconInner = `<div class="geo-dot supplier">≡</div>`;
+    else if (n.kind === "hub") iconInner = `<div class="geo-dot hub"><span>★</span></div>`;
+    else iconInner = `<div class="geo-dot junction"></div>`;
+
+    const labelClass = n.kind === "junction" ? "geo-label junction-lbl" : "geo-label";
+    const marker = L.marker([Number(n.lat), Number(n.lng)], {
+      icon: L.divIcon({
+        className: "",
+        html: `<div class="geo-marker">${iconInner}<div class="${labelClass}">${escapeHtml(n.name)}</div></div>`,
+        iconSize: [0, 0],
+      }),
+    }).addTo(layers.nodes);
+
+    if (n.kind === "shelter") {
+      marker.bindPopup(`
+        <div class="popup-title">${escapeHtml(n.name)}</div>
+        <div class="popup-meta">Elevation ${Number(n.elevation_m)}m · ${n.flood_prone ? "Flood-prone lowland" : "Safe high ground"}</div>
+        <div class="popup-actions">
+          <button type="button" class="btn btn-xs btn-primary" data-insp-dispatch="${escapeHtml(n.id)}" data-supply="medical">Send 80 Medical</button>
+          <button type="button" class="btn btn-xs" data-insp-dispatch="${escapeHtml(n.id)}" data-supply="water">Send 80 Water</button>
+        </div>
+      `);
+    } else if (n.kind === "supplier" && state.suppliers[n.id]) {
+      const sup = state.suppliers[n.id];
+      const stockSummary = Object.entries(sup.inventory)
+        .map(([k, v]) => `${escapeHtml(k)}: <strong>${Number(v) - Number(sup.reserved[k] || 0)}</strong>`)
+        .join(" · ");
+      marker.bindPopup(`
+        <div class="popup-title">${escapeHtml(n.name)}</div>
+        <div class="popup-meta">Available Stock:<br>${stockSummary}</div>
+      `);
+    } else {
+      marker.bindPopup(`<div class="popup-title">${escapeHtml(n.name)}</div><div class="popup-meta">${escapeHtml(n.kind.toUpperCase())} · Elev ${Number(n.elevation_m)}m</div>`);
+    }
+  });
+
+  // 5. Moving / Idle Fleet Badges with ETA & Cargo
+  Object.values(state.vehicles).forEach((v) => {
+    const cls = v.status === "stranded" ? "stranded" : (v.status === "idle" ? "idle" : "moving");
+    const etaSuffix = (v.status === "en_route_to_target" || v.status === "en_route_to_supplier")
+      ? ` · ${Number(v.eta_minutes)}m`
+      : "";
+    const cargoList = Object.entries(v.cargo || {}).map(([k, qty]) => `${Number(qty)} ${escapeHtml(k)}`).join(", ");
+
+    const vehMarker = L.marker([Number(v.lat), Number(v.lng)], {
+      zIndexOffset: 500,
+      icon: L.divIcon({
+        className: "",
+        html: `<div class="veh-badge ${cls}">🚚 ${escapeHtml(v.callsign)}${escapeHtml(etaSuffix)}</div>`,
+        iconSize: [0, 0],
+      }),
+    }).addTo(layers.vehicles);
+
+    vehMarker.bindPopup(`
+      <div class="popup-title">${escapeHtml(v.callsign)} (${escapeHtml(humanCapability(v.capability))})</div>
+      <div class="popup-meta">Status: ${escapeHtml(humanVehicleStatus(v.status))} · Fuel: ${Number(v.fuel_pct)}%${cargoList ? `<br>Cargo: ${cargoList}` : ""}${v.route_reason ? `<br>${escapeHtml(v.route_reason)}` : ""}</div>
+    `);
+  });
 }
 
 function renderAgentCards(state) {
@@ -410,8 +422,9 @@ function renderOrders(state) {
         </div>
         <progress class="progress-bar ${o.status === "delivered" ? "ok" : ""}" value="${pct}" max="100"></progress>
         <div class="muted">${Number(o.fulfilled_qty)}/${Number(o.quantity)} delivered (${pct}%) · Priority: ${escapeHtml(o.priority)}</div>
+        ${o.explanation ? `<div class="why-note">Why: ${escapeHtml(o.explanation)}</div>` : ""}
       </div>`;
-  }).join("") : `<div class="muted">No relief orders yet. Click "1. Dispatch Aid" or click a shelter on the map.</div>`;
+  }).join("") : `<div class="muted">No relief orders yet. Click "1. Dispatch Aid" or click any shelter on the map.</div>`;
 }
 
 function renderFleet(state) {
@@ -426,7 +439,7 @@ function renderFleet(state) {
           <span class="pill ${pillClass(v.status)}">${escapeHtml(humanVehicleStatus(v.status))}</span>
         </div>
         <progress class="progress-bar ${fuel < 30 ? "warn" : "ok"}" value="${fuel}" max="100"></progress>
-        <div class="muted">At ${escapeHtml(locName)} · Fuel ${fuel}% ${routeNames.length ? `· Via ${routeNames.map(escapeHtml).join(" → ")}` : ""}</div>
+        <div class="muted">At ${escapeHtml(locName)} · Fuel ${fuel}% ${v.eta_minutes ? `· ETA ${Number(v.eta_minutes)}m` : ""} ${routeNames.length ? `· Via ${routeNames.map(escapeHtml).join(" → ")}` : ""}</div>
       </div>`;
   }).join("");
 }
@@ -460,7 +473,7 @@ function renderRoads(state) {
       <div class="list-item road-row">
         <div>
           <div class="road-title">${escapeHtml(aName)} ↔ ${escapeHtml(bName)}</div>
-          <div class="muted">${Number(e.distance_km)}km · <span class="pill ${pillClass(e.status)}">${escapeHtml(e.status)}</span></div>
+          <div class="muted">${Number(e.distance_km)} km · <span class="pill ${pillClass(e.status)}">${escapeHtml(e.status)}</span></div>
         </div>
         <button type="button" class="btn btn-xs ${isBlocked ? "" : "btn-warn"}" data-road-id="${escapeHtml(e.id)}" data-block="${isBlocked ? "false" : "true"}">
           ${isBlocked ? "Reopen" : "Close"}
@@ -474,6 +487,26 @@ async function refresh() {
     const state = await api("/api/state");
     renderState(state);
   } catch (_) {}
+}
+
+function startEventStream() {
+  if (typeof EventSource === "undefined") {
+    setInterval(refresh, 2000);
+    return;
+  }
+  const source = new EventSource("/api/stream");
+  source.onmessage = (evt) => {
+    try {
+      const state = JSON.parse(evt.data);
+      renderState(state);
+    } catch (_) {}
+  };
+  source.onerror = () => {
+    // EventSource retries automatically; keep one fallback poll if closed
+    if (source.readyState === EventSource.CLOSED) {
+      setInterval(refresh, 2500);
+    }
+  };
 }
 
 function appendChat(role, meta, text) {
@@ -528,7 +561,7 @@ async function toggleEdgePayload(edgeId, block) {
     const res = await api("/api/hazards", "POST", {
       edge_id: edgeId,
       force_block: block,
-      reason: block ? "Operator closed road corridor" : "Road reopened",
+      reason: block ? "Operator closed corridor" : "Corridor reopened",
     });
     renderState(res.state);
     showBanner(`Corridor ${block ? "closed" : "reopened"} — active convoys re-evaluated.`);
@@ -555,8 +588,16 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("nlInput").focus();
   });
 
+  document.getElementById("scenarioSelect").addEventListener("change", async (e) => {
+    try {
+      const res = await api("/api/scenario", "POST", { scenario: e.target.value });
+      renderState(res.state);
+      showBanner(`Switched scenario to ${e.target.options[e.target.selectedIndex].text}.`);
+    } catch (_) {}
+  });
+
   document.getElementById("demoDispatchBtn").addEventListener("click", () =>
-    dispatchOrderPayload("SHL-BASIN", "medical", 80, "critical", "Urgent 80x Medical Kits dispatched to East Basin Shelter.")
+    dispatchOrderPayload("SHL-BASIN", "medical", 80, "critical", "Urgent 80x Medical Kits dispatched to Krishnalanka Relief Camp.")
   );
 
   document.getElementById("demoFloodBtn").addEventListener("click", async () => {
@@ -565,7 +606,7 @@ document.addEventListener("DOMContentLoaded", () => {
         zone_id: "WZ-RIVER",
         rainfall_mmh: 120,
         flood_depth_m: 1.55,
-        reason: "Flash flood surge at Central River",
+        reason: "Flash flood surge at Prakasam Barrage",
       });
       renderState(res.state);
       showBanner("Flash flood surge triggered! Safe Router re-evaluated active convoys.");
@@ -574,10 +615,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("resetBtn").addEventListener("click", async () => {
     try {
-      selectedTarget = null;
       const res = await api("/api/reset", "POST");
       renderState(res.state);
-      showBanner("Regional scenario reset.");
+      showBanner("Vijayawada scenario reset.");
     } catch (_) {}
   });
 
@@ -616,41 +656,17 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (_) {}
   });
 
-  // Map click & keyboard inspect
-  const handleMapSelect = (el) => {
-    const nodeEl = el.closest("[data-node-id]");
-    if (nodeEl && lastState) {
-      selectedTarget = { kind: "node", id: nodeEl.dataset.nodeId };
-      renderInspector(lastState);
-      return;
-    }
-    const edgeEl = el.closest("[data-edge-id]");
-    if (edgeEl && lastState) {
-      selectedTarget = { kind: "edge", id: edgeEl.dataset.edgeId };
-      renderInspector(lastState);
-    }
-  };
-  document.getElementById("mapSvg").addEventListener("click", (e) => handleMapSelect(e.target));
-  document.getElementById("mapSvg").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      handleMapSelect(e.target);
-    }
-  });
-
-  document.getElementById("mapInspector").addEventListener("click", (e) => {
-    if (e.target.id === "inspCloseBtn") {
-      selectedTarget = null;
-      if (lastState) renderInspector(lastState);
-      return;
-    }
+  // Delegate clicks inside Leaflet popups without inline HTML onclick
+  document.getElementById("leafletMap").addEventListener("click", (e) => {
     const dispBtn = e.target.closest("button[data-insp-dispatch]");
     if (dispBtn) {
+      if (map) map.closePopup();
       dispatchOrderPayload(dispBtn.dataset.inspDispatch, dispBtn.dataset.supply, 80, "critical");
       return;
     }
     const edgeBtn = e.target.closest("button[data-insp-edge]");
     if (edgeBtn) {
+      if (map) map.closePopup();
       toggleEdgePayload(edgeBtn.dataset.inspEdge, edgeBtn.dataset.block === "true");
     }
   });
@@ -674,5 +690,5 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   refresh();
-  setInterval(refresh, 2000);
+  startEventStream();
 });
