@@ -130,6 +130,17 @@ class NaturalReportInput(BaseModel):
     text: str = Field(min_length=4, max_length=500)
 
 
+class SurvivalGuideQuery(BaseModel):
+    question: str = Field(min_length=2, max_length=400)
+
+
+class SurvivalGuideResponse(BaseModel):
+    answer: str
+    mode: str
+    blocked_roads: list[str] = Field(default_factory=list)
+    safe_shelters: list[str] = Field(default_factory=list)
+
+
 class HazardInjection(BaseModel):
     edge_id: str | None = Field(default=None, max_length=64)
     zone_id: str | None = Field(default=None, max_length=64)

@@ -688,11 +688,20 @@ class SwarmCoordinator:
             SupplyType.SHELTER: ("shelter", "tarp", "tent", "blanket"),
             SupplyType.POWER: ("power", "generator", "battery", "solar"),
         }
+        supply_intent_words = (
+            "need", "needed", "send", "deliver", "delivery", "dispatch", "urgent",
+            "shortage", "require", "supply", "supplies", "kit", "kits", "ration",
+            "rations", "generator", "tarp", "tarps", "tent", "medicine", "trapped", "stranded",
+        )
+        has_qty = bool(re.search(r"\b\d{1,4}\b", supply_text))
+        has_supply_intent = has_qty or any(w in supply_text for w in supply_intent_words)
+
         detected_supply = None
-        for stype, kws in supply_map.items():
-            if any(k in supply_text for k in kws):
-                detected_supply = stype
-                break
+        if has_supply_intent:
+            for stype, kws in supply_map.items():
+                if any(k in supply_text for k in kws):
+                    detected_supply = stype
+                    break
 
         if detected_supply:
             qty_match = re.search(r"\b(\d{1,4})\b", supply_text)

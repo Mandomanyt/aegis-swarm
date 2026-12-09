@@ -10,8 +10,15 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agents import SwarmCoordinator
-from app.models import HazardInjection, NaturalReportInput, ReliefOrderCreate, VehicleCapability
+from app.models import (
+    HazardInjection,
+    NaturalReportInput,
+    ReliefOrderCreate,
+    SurvivalGuideQuery,
+    VehicleCapability,
+)
 from app.routing import find_safe_route
+from app.survival_bot import ask_survival_guide
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -63,8 +70,8 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self'; img-src 'self' data:; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     )
     return response
@@ -129,6 +136,14 @@ async def submit_natural_report(payload: NaturalReportInput) -> dict[str, Any]:
     async with runtime.lock:
         actions = runtime.coordinator.process_natural_report(payload.text)
         return {"actions": actions, "state": runtime.coordinator.world.model_dump(mode="json")}
+
+
+@app.post("/api/survival-guide")
+async def query_survival_guide(payload: SurvivalGuideQuery) -> dict[str, Any]:
+    async with runtime.lock:
+        world_snapshot = runtime.coordinator.world.model_copy(deep=True)
+    res = await ask_survival_guide(world_snapshot, payload.question)
+    return res.model_dump(mode="json")
 
 
 @app.get("/api/route-preview")
